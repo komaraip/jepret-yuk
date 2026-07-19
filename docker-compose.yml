@@ -1,0 +1,43 @@
+services:
+  web:
+    build: .
+    restart: unless-stopped
+    environment:
+      APP_URL: ${APP_URL:-http://localhost}
+      DATA_DIR: /app/data
+      SHARE_MODE: ${SHARE_MODE:-local}
+      SHARE_TTL_HOURS: ${SHARE_TTL_HOURS:-168}
+      MAX_SHARE_BYTES: ${MAX_SHARE_BYTES:-12582912}
+      NEXT_PUBLIC_TURNSTILE_SITE_KEY: ${NEXT_PUBLIC_TURNSTILE_SITE_KEY:-}
+      TURNSTILE_SECRET_KEY: ${TURNSTILE_SECRET_KEY:-}
+    volumes:
+      - jepretyuk-data:/app/data
+    expose:
+      - "3000"
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      - web
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+
+  cleanup:
+    build: .
+    restart: unless-stopped
+    environment:
+      DATA_DIR: /app/data
+    volumes:
+      - jepretyuk-data:/app/data
+    command: ["sh", "-c", "while true; do node scripts/cleanup-shares.mjs; sleep 3600; done"]
+
+volumes:
+  jepretyuk-data:
+  caddy-data:
+  caddy-config:
