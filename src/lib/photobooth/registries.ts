@@ -192,6 +192,8 @@ export const stickerAssets: StickerAsset[] = stickerNames.map(([id, name, catego
 
 export const arEffects: ArEffect[] = [
   { id: "heart-crown", name: "Heart Crown", maxFaces: 2, anchors: ["forehead"] },
+  { id: "love-halo", name: "Love Halo", maxFaces: 2, anchors: ["forehead"] },
+  { id: "flutter-birds", name: "Flutter Birds", maxFaces: 2, anchors: ["forehead"] },
   { id: "blush-hearts", name: "Blush Hearts", maxFaces: 2, anchors: ["cheeks"] },
   { id: "cat-ears", name: "Cat Ears", maxFaces: 2, anchors: ["ears"] },
   { id: "bunny-ears", name: "Bunny Ears", maxFaces: 2, anchors: ["ears"] },

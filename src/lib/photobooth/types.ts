@@ -69,6 +69,29 @@ export type ArEffect = {
   anchors: Array<"forehead" | "cheeks" | "ears" | "eyes">;
 };
 
+export type CameraFilterOverlay =
+  | "beauty"
+  | "blush"
+  | "cinema"
+  | "cotton"
+  | "glitch"
+  | "neon"
+  | "soft-light"
+  | "sparkle"
+  | "vhs"
+  | "vignette"
+  | "y2k";
+
+export type CameraFilterPreset = {
+  id: string;
+  name: string;
+  category: "Beauty" | "Trend" | "Cute" | "Film";
+  description: string;
+  cssFilter: string;
+  canvasFilter: string;
+  overlay: CameraFilterOverlay;
+};
+
 export type OutputFormat = "image/png" | "image/jpeg";
 
 export type OutputSize = {

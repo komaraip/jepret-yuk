@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { cameraFilterPresets } from "../src/lib/photobooth/camera-filters";
 import {
   arEffects,
   filterPresets,
@@ -18,7 +19,8 @@ describe("photobooth registries", () => {
     expect(layoutTemplates).toHaveLength(16);
     expect(themePacks).toHaveLength(12);
     expect(stickerAssets.length).toBeGreaterThanOrEqual(60);
-    expect(arEffects).toHaveLength(6);
+    expect(arEffects).toHaveLength(8);
+    expect(cameraFilterPresets).toHaveLength(12);
   });
 
   it("uses unique ids", () => {
@@ -27,6 +29,7 @@ describe("photobooth registries", () => {
     expectUniqueIds(themePacks);
     expectUniqueIds(stickerAssets);
     expectUniqueIds(arEffects);
+    expectUniqueIds(cameraFilterPresets);
   });
 
   it("keeps layout geometry inside the canvas", () => {

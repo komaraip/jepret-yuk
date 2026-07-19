@@ -26,6 +26,11 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { clsx } from "clsx";
 import {
+  cameraFilterPresets,
+  drawCameraFilterOverlay,
+  getCameraFilterById,
+} from "@/lib/photobooth/camera-filters";
+import {
   arEffects,
   defaultSession,
   filterPresets,
@@ -105,10 +110,69 @@ const downloadBlob = (blob: Blob, filename: string) => {
   URL.revokeObjectURL(url);
 };
 
+const drawHeart = (
+  context: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  size: number,
+  color: string,
+) => {
+  context.save();
+  context.translate(x, y);
+  context.rotate(-Math.PI / 4);
+  context.fillStyle = color;
+  context.beginPath();
+  context.fillRect(-size * 0.5, -size * 0.1, size, size);
+  context.arc(0, -size * 0.1, size * 0.5, Math.PI, 0);
+  context.arc(size * 0.5, size * 0.4, size * 0.5, -Math.PI / 2, Math.PI / 2);
+  context.fill();
+  context.restore();
+};
+
+const drawBird = (
+  context: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  size: number,
+  color: string,
+  tilt: number,
+) => {
+  context.save();
+  context.translate(x, y);
+  context.rotate(tilt);
+  context.fillStyle = color;
+  context.strokeStyle = "#35283D";
+  context.lineWidth = Math.max(2, size * 0.06);
+  context.beginPath();
+  context.ellipse(0, 0, size * 0.42, size * 0.24, 0, 0, Math.PI * 2);
+  context.fill();
+  context.stroke();
+  context.beginPath();
+  context.ellipse(size * 0.34, -size * 0.1, size * 0.18, size * 0.16, 0, 0, Math.PI * 2);
+  context.fill();
+  context.stroke();
+  context.beginPath();
+  context.moveTo(-size * 0.12, -size * 0.08);
+  context.quadraticCurveTo(-size * 0.58, -size * 0.5, -size * 0.82, -size * 0.02);
+  context.quadraticCurveTo(-size * 0.38, -size * 0.1, -size * 0.1, size * 0.12);
+  context.fill();
+  context.stroke();
+  context.fillStyle = "#FFD166";
+  context.beginPath();
+  context.moveTo(size * 0.5, -size * 0.1);
+  context.lineTo(size * 0.76, 0);
+  context.lineTo(size * 0.5, size * 0.1);
+  context.closePath();
+  context.fill();
+  context.stroke();
+  context.restore();
+};
+
 const captureFrameWithAr = (
   video: HTMLVideoElement,
   facingMode: FacingMode,
   arEffectId: string | null,
+  cameraFilterId: string,
 ) => {
   const canvas = document.createElement("canvas");
   canvas.width = video.videoWidth;
@@ -118,13 +182,17 @@ const captureFrameWithAr = (
     return null;
   }
 
+  const cameraFilter = getCameraFilterById(cameraFilterId);
   context.save();
+  context.filter = cameraFilter.canvasFilter;
   if (facingMode === "user") {
     context.translate(canvas.width, 0);
     context.scale(-1, 1);
   }
   context.drawImage(video, 0, 0, canvas.width, canvas.height);
+  context.filter = "none";
   context.restore();
+  drawCameraFilterOverlay(context, canvas.width, canvas.height, cameraFilter);
 
   if (arEffectId) {
     const cx = canvas.width * 0.5;
@@ -137,12 +205,25 @@ const captureFrameWithAr = (
     context.strokeStyle = "#35283D";
     context.fillStyle = "#FF5FA2";
 
-    if (arEffectId === "heart-crown") {
+    if (arEffectId === "heart-crown" || arEffectId === "love-halo") {
       context.font = `800 ${Math.round(faceWidth * 0.16)}px Fredoka, Arial`;
       ["LOVE", "XOXO", "LOVE"].forEach((label, index) => {
         context.fillStyle = index === 1 ? "#FFD166" : "#FF5FA2";
         context.fillText(label, cx + (index - 1) * faceWidth * 0.34, cy - faceWidth * 0.42);
       });
+      drawHeart(context, cx - faceWidth * 0.5, cy - faceWidth * 0.28, faceWidth * 0.13, "#FF5FA2");
+      drawHeart(context, cx + faceWidth * 0.5, cy - faceWidth * 0.28, faceWidth * 0.13, "#FF5FA2");
+      if (arEffectId === "love-halo") {
+        drawHeart(context, cx, cy - faceWidth * 0.58, faceWidth * 0.16, "#FF7BAC");
+        drawHeart(context, cx - faceWidth * 0.25, cy - faceWidth * 0.62, faceWidth * 0.1, "#FFD166");
+        drawHeart(context, cx + faceWidth * 0.25, cy - faceWidth * 0.62, faceWidth * 0.1, "#FFD166");
+      }
+    }
+
+    if (arEffectId === "flutter-birds") {
+      drawBird(context, cx - faceWidth * 0.42, cy - faceWidth * 0.48, faceWidth * 0.24, "#72C7F5", -0.18);
+      drawBird(context, cx, cy - faceWidth * 0.66, faceWidth * 0.2, "#FFD166", 0.08);
+      drawBird(context, cx + faceWidth * 0.42, cy - faceWidth * 0.46, faceWidth * 0.23, "#FF5FA2", 0.16);
     }
 
     if (arEffectId === "blush-hearts") {
@@ -191,6 +272,70 @@ const captureFrameWithAr = (
   return canvas.toDataURL("image/jpeg", 0.92);
 };
 
+const renderLiveArEffect = (effectId: string | null) => {
+  if (!effectId) {
+    return null;
+  }
+
+  if (effectId === "heart-crown" || effectId === "love-halo") {
+    return (
+      <div className={clsx("live-ar live-ar-love", effectId === "love-halo" && "live-ar-love-halo")}>
+        <span className="live-love-tag tag-left">LOVE</span>
+        <span className="live-love-tag tag-center">XOXO</span>
+        <span className="live-love-tag tag-right">LOVE</span>
+        <span className="live-heart heart-left" />
+        <span className="live-heart heart-top" />
+        <span className="live-heart heart-right" />
+      </div>
+    );
+  }
+
+  if (effectId === "flutter-birds") {
+    return (
+      <div className="live-ar live-ar-birds">
+        <span className="live-bird bird-left">
+          <span />
+        </span>
+        <span className="live-bird bird-center">
+          <span />
+        </span>
+        <span className="live-bird bird-right">
+          <span />
+        </span>
+      </div>
+    );
+  }
+
+  if (effectId === "blush-hearts") {
+    return (
+      <div className="live-ar live-ar-blush">
+        <span className="live-heart blush-left" />
+        <span className="live-heart blush-right" />
+      </div>
+    );
+  }
+
+  if (effectId === "cat-ears" || effectId === "bunny-ears" || effectId === "teddy-ears") {
+    return (
+      <div className={clsx("live-ar live-ar-ears", `live-ar-${effectId}`)}>
+        <span className="live-ear ear-left" />
+        <span className="live-ear ear-right" />
+      </div>
+    );
+  }
+
+  if (effectId === "heart-glasses") {
+    return (
+      <div className="live-ar live-ar-glasses">
+        <span className="glass glass-left" />
+        <span className="glass glass-right" />
+      </div>
+    );
+  }
+
+  return null;
+};
+
 export default function PhotoboothApp() {
   const [phase, setPhase] = useState<Phase>("capture");
   const [session, setSession] = useState<BoothSession>(() => defaultSession());
@@ -204,6 +349,9 @@ export default function PhotoboothApp() {
   const [timerSeconds, setTimerSeconds] = useState(3);
   const [countdown, setCountdown] = useState<number | null>(null);
   const [facingMode, setFacingMode] = useState<FacingMode>("user");
+  const [cameraDevices, setCameraDevices] = useState<MediaDeviceInfo[]>([]);
+  const [selectedCameraId, setSelectedCameraId] = useState("");
+  const [cameraFilterId, setCameraFilterId] = useState("beauty-glow");
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [cameraReady, setCameraReady] = useState(false);
   const [draftReady, setDraftReady] = useState(false);
@@ -232,7 +380,9 @@ export default function PhotoboothApp() {
   const completedSlots = session.slots.filter(Boolean).length;
   const displayedArState = session.arEffectId ? (arWorkerState === "idle" ? "loading" : arWorkerState) : "idle";
   const filterCategories = useMemo(() => getFilterCategories(), []);
-  const activeFilter = getFilterById(selectedPhoto?.filterId ?? session.globalFilterId);
+  const activeFilterId = session.usePerSlotFilters && selectedPhoto?.filterId ? selectedPhoto.filterId : session.globalFilterId;
+  const activeFilter = getFilterById(activeFilterId);
+  const liveCameraFilter = getCameraFilterById(cameraFilterId);
   const filteredStickers = stickerAssets.filter((sticker) => sticker.category === selectedStickerCategory);
 
   const commitSession = useCallback((updater: (current: BoothSession) => BoothSession) => {
@@ -277,6 +427,15 @@ export default function PhotoboothApp() {
     setCameraReady(false);
   }, []);
 
+  const refreshCameraDevices = useCallback(async () => {
+    if (!navigator.mediaDevices?.enumerateDevices) {
+      return;
+    }
+
+    const devices = await navigator.mediaDevices.enumerateDevices();
+    setCameraDevices(devices.filter((device) => device.kind === "videoinput"));
+  }, []);
+
   const startCamera = useCallback(async () => {
     setCameraError(null);
     stopCamera();
@@ -287,13 +446,20 @@ export default function PhotoboothApp() {
     }
 
     try {
+      const videoConstraint: MediaTrackConstraints = selectedCameraId
+        ? {
+            deviceId: { exact: selectedCameraId },
+            width: { ideal: 1280 },
+            height: { ideal: 720 },
+          }
+        : {
+            facingMode: { ideal: facingMode },
+            width: { ideal: 1280 },
+            height: { ideal: 720 },
+          };
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: false,
-        video: {
-          facingMode: { ideal: facingMode },
-          width: { ideal: 1280 },
-          height: { ideal: 720 },
-        },
+        video: videoConstraint,
       });
 
       streamRef.current = stream;
@@ -301,14 +467,23 @@ export default function PhotoboothApp() {
         videoRef.current.srcObject = stream;
         await videoRef.current.play();
       }
+      await refreshCameraDevices();
       setCameraReady(true);
       setPhase("capture");
     } catch {
       setCameraError("Camera permission was denied or no camera was found.");
     }
-  }, [facingMode, stopCamera]);
+  }, [facingMode, refreshCameraDevices, selectedCameraId, stopCamera]);
 
   const switchCamera = async () => {
+    if (cameraDevices.length > 1) {
+      const currentIndex = cameraDevices.findIndex((device) => device.deviceId === selectedCameraId);
+      const next = cameraDevices[(currentIndex + 1 + cameraDevices.length) % cameraDevices.length];
+      setSelectedCameraId(next.deviceId);
+      return;
+    }
+
+    setSelectedCameraId("");
     setFacingMode((mode) => (mode === "user" ? "environment" : "user"));
   };
 
@@ -316,7 +491,7 @@ export default function PhotoboothApp() {
     if (streamRef.current) {
       void startCamera();
     }
-  }, [facingMode, startCamera]);
+  }, [facingMode, selectedCameraId, startCamera]);
 
   useEffect(() => () => stopCamera(), [stopCamera]);
 
@@ -476,7 +651,7 @@ export default function PhotoboothApp() {
     }
 
     await runCountdown();
-    const dataUrl = captureFrameWithAr(video, facingMode, session.arEffectId);
+    const dataUrl = captureFrameWithAr(video, facingMode, session.arEffectId, cameraFilterId);
     if (!dataUrl) {
       setCameraError("Capture failed.");
       return;
@@ -518,6 +693,23 @@ export default function PhotoboothApp() {
       }
       slots[selectedSlot] = { ...photo, ...partial };
       return { ...current, slots };
+    });
+  };
+
+  const applyFilterPreset = (presetId: string) => {
+    commitSession((current) => {
+      if (!current.usePerSlotFilters) {
+        return { ...current, globalFilterId: presetId };
+      }
+
+      const slots = [...current.slots];
+      const photo = slots[selectedSlot];
+      if (!photo) {
+        return { ...current, globalFilterId: presetId };
+      }
+
+      slots[selectedSlot] = { ...photo, filterId: presetId };
+      return { ...current, globalFilterId: presetId, slots };
     });
   };
 
@@ -787,6 +979,11 @@ export default function PhotoboothApp() {
                     playsInline
                     muted
                     className={clsx("h-full w-full object-cover", facingMode === "user" && "-scale-x-100")}
+                    style={{ filter: liveCameraFilter.cssFilter }}
+                  />
+                  <div
+                    aria-hidden="true"
+                    className={clsx("camera-filter-overlay", `camera-filter-${liveCameraFilter.overlay}`)}
                   />
                   {!cameraReady && (
                     <div className="absolute inset-0 grid place-items-center bg-[#35283D] px-5 text-center text-white">
@@ -810,11 +1007,7 @@ export default function PhotoboothApp() {
                     </div>
                   )}
                   {session.arEffectId && cameraReady && (
-                    <div className="pointer-events-none absolute inset-0 grid place-items-center">
-                      <div className="translate-y-[-56px] rounded-[8px] border-2 border-[#35283D] bg-[#FF5FA2] px-5 py-2 font-heading text-lg font-extrabold text-white shadow-lg">
-                        {arEffects.find((effect) => effect.id === session.arEffectId)?.name}
-                      </div>
-                    </div>
+                    <div className="pointer-events-none absolute inset-0">{renderLiveArEffect(session.arEffectId)}</div>
                   )}
                 </div>
 
@@ -861,6 +1054,51 @@ export default function PhotoboothApp() {
                     className="hidden"
                     onChange={(event) => void handleUpload(event.target.files?.[0])}
                   />
+                </div>
+
+                <div className="grid gap-3 rounded-[8px] border border-[#F2DCE7] bg-[#FFF8F4] p-3">
+                  <div className="flex items-center justify-between gap-3">
+                    <div>
+                      <h2 className="font-heading text-xl font-extrabold">Camera Filters</h2>
+                      <p className="text-xs font-bold text-[#6B5B73]">Live: {liveCameraFilter.name}</p>
+                    </div>
+                    <span className="rounded-[8px] bg-white px-3 py-2 text-xs font-extrabold text-[#FF5FA2]">
+                      {cameraFilterPresets.length} live
+                    </span>
+                  </div>
+
+                  <select
+                    value={selectedCameraId}
+                    onChange={(event) => setSelectedCameraId(event.target.value)}
+                    className="h-12 rounded-[8px] border border-[#F2DCE7] bg-white px-3 text-sm font-bold outline-none focus:border-[#FF5FA2]"
+                    aria-label="Camera device"
+                  >
+                    <option value="">Default / MacBook camera</option>
+                    {cameraDevices.map((device, index) => (
+                      <option key={device.deviceId || index} value={device.deviceId}>
+                        {device.label || `Camera ${index + 1}`}
+                      </option>
+                    ))}
+                  </select>
+
+                  <div className="grid max-h-56 grid-cols-2 gap-2 overflow-auto pr-1">
+                    {cameraFilterPresets.map((filter) => (
+                      <button
+                        key={filter.id}
+                        type="button"
+                        onClick={() => setCameraFilterId(filter.id)}
+                        className={clsx(
+                          "min-h-16 rounded-[8px] border p-2 text-left transition",
+                          cameraFilterId === filter.id
+                            ? "border-[#FF5FA2] bg-white text-[#FF5FA2]"
+                            : "border-white bg-white/70 text-[#35283D] hover:bg-white",
+                        )}
+                      >
+                        <span className="block text-sm font-extrabold">{filter.name}</span>
+                        <span className="block text-xs font-bold text-[#6B5B73]">{filter.category}</span>
+                      </button>
+                    ))}
+                  </div>
                 </div>
 
                 <div className="grid grid-cols-4 gap-2">
@@ -1045,7 +1283,7 @@ export default function PhotoboothApp() {
 
           <section className="rounded-[8px] border border-[#F2DCE7] bg-white p-3">
             <div className="mb-3 flex items-center justify-between">
-              <h2 className="font-heading text-xl font-extrabold">Filters</h2>
+              <h2 className="font-heading text-xl font-extrabold">Photo Filters</h2>
               <span className="text-xs font-bold text-[#6B5B73]">{filterPresets.length} total</span>
             </div>
             <label className="mb-3 flex items-center gap-2 text-sm font-bold text-[#6B5B73]">
@@ -1076,18 +1314,12 @@ export default function PhotoboothApp() {
               {filterPresets
                 .filter((preset) => preset.category === selectedFilterCategory)
                 .map((preset) => {
-                  const active = session.usePerSlotFilters ? selectedPhoto?.filterId === preset.id : session.globalFilterId === preset.id;
+                  const active = session.usePerSlotFilters && selectedPhoto ? selectedPhoto.filterId === preset.id : session.globalFilterId === preset.id;
                   return (
                     <button
                       key={preset.id}
                       type="button"
-                      onClick={() => {
-                        if (session.usePerSlotFilters) {
-                          updateSelectedPhoto({ filterId: preset.id });
-                        } else {
-                          commitSession((current) => ({ ...current, globalFilterId: preset.id }));
-                        }
-                      }}
+                      onClick={() => applyFilterPreset(preset.id)}
                       className={clsx(
                         "min-h-16 rounded-[8px] border p-2 text-left transition",
                         active ? "border-[#FF5FA2] bg-[#FCE8F1]" : "border-[#F2DCE7] bg-[#FFF8F4] hover:bg-[#FCE8F1]",

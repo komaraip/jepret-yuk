@@ -47,7 +47,7 @@ export const createCanvas = (width: number, height: number) => {
   return canvas;
 };
 
-const filterToCss = (adjustments: FilterAdjustments) =>
+export const filterToCss = (adjustments: FilterAdjustments) =>
   [
     `brightness(${adjustments.brightness}%)`,
     `contrast(${adjustments.contrast}%)`,
