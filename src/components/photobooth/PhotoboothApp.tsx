@@ -1,64 +1,29 @@
 "use client";
 
-import {
-  Camera,
-  Check,
-  Download,
-  Eraser,
-  FlipHorizontal,
-  ImagePlus,
-  Link2,
-  Loader2,
-  Pause,
-  Play,
-  Redo2,
-  RefreshCcw,
-  Share2,
-  Sparkles,
-  Timer,
-  Trash2,
-  Type,
-  Undo2,
-  Upload,
-  Wand2,
-  ZoomIn,
-} from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { clsx } from "clsx";
+import { drawCameraFilterOverlay, getCameraFilterById } from "@/lib/photobooth/camera-filters";
 import {
-  cameraFilterPresets,
-  drawCameraFilterOverlay,
-  getCameraFilterById,
-} from "@/lib/photobooth/camera-filters";
-import {
-  arEffects,
   defaultSession,
-  filterPresets,
-  getFilterById,
   getLayoutById,
-  layoutTemplates,
   outputSizes,
-  stickerAssets,
-  themePacks,
 } from "@/lib/photobooth/registries";
 import {
   estimateLayerHit,
   exportBoothBlob,
-  getFilterCategories,
   renderBoothToCanvas,
 } from "@/lib/photobooth/canvas";
 import { clearDraftSession, loadDraftSession, saveDraftSession } from "@/lib/photobooth/draft-store";
 import { detectPixiRenderer } from "@/lib/photobooth/pixi-renderer";
 import type { BoothSession, OutputFormat, SlotPhoto } from "@/lib/photobooth/types";
+import type { StudioToolId } from "./StudioChrome";
+import PhotoboothStudioView from "./PhotoboothStudioView";
 
 type Phase = "capture" | "edit" | "export";
 type FacingMode = "user" | "environment";
 type DragTarget = { type: "sticker" | "text"; id: string } | null;
 type ArWorkerState = "idle" | "loading" | "ready" | "fallback";
 
-const timers = [0, 3, 5, 10];
-const stickerCategories = ["Love", "Cute", "Party", "Film", "Y2K", "Minimal"] as const;
-const textColors = ["#FF5FA2", "#9B7EDE", "#35283D", "#72C7F5", "#FFD166", "#77DDB5"];
 const turnstileSiteKey = process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY;
 
 declare global {
@@ -338,12 +303,12 @@ const renderLiveArEffect = (effectId: string | null) => {
 
 export default function PhotoboothApp() {
   const [phase, setPhase] = useState<Phase>("capture");
+  const [activeTool, setActiveTool] = useState<StudioToolId>("camera");
+  const [inspectorOpen, setInspectorOpen] = useState(true);
   const [session, setSession] = useState<BoothSession>(() => defaultSession());
   const [past, setPast] = useState<BoothSession[]>([]);
   const [future, setFuture] = useState<BoothSession[]>([]);
   const [selectedSlot, setSelectedSlot] = useState(0);
-  const [selectedFilterCategory, setSelectedFilterCategory] = useState(filterPresets[0].category);
-  const [selectedStickerCategory, setSelectedStickerCategory] = useState<(typeof stickerCategories)[number]>("Love");
   const [selectedLayer, setSelectedLayer] = useState<DragTarget>(null);
   const [textValue, setTextValue] = useState("JepretYuk!");
   const [timerSeconds, setTimerSeconds] = useState(3);
@@ -379,11 +344,27 @@ export default function PhotoboothApp() {
   const selectedOutputSize = outputSizes.find((size) => size.id === exportSizeId) ?? outputSizes[1];
   const completedSlots = session.slots.filter(Boolean).length;
   const displayedArState = session.arEffectId ? (arWorkerState === "idle" ? "loading" : arWorkerState) : "idle";
-  const filterCategories = useMemo(() => getFilterCategories(), []);
-  const activeFilterId = session.usePerSlotFilters && selectedPhoto?.filterId ? selectedPhoto.filterId : session.globalFilterId;
-  const activeFilter = getFilterById(activeFilterId);
   const liveCameraFilter = getCameraFilterById(cameraFilterId);
-  const filteredStickers = stickerAssets.filter((sticker) => sticker.category === selectedStickerCategory);
+
+  const activateTool = useCallback((tool: StudioToolId) => {
+    setActiveTool(tool);
+    setInspectorOpen(true);
+    if (tool === "camera" || tool === "ar") {
+      setPhase("capture");
+      return;
+    }
+    if (tool === "export") {
+      setPhase("export");
+      return;
+    }
+    setPhase("edit");
+  }, []);
+
+  const changePhase = useCallback((nextPhase: Phase) => {
+    setPhase(nextPhase);
+    setInspectorOpen(true);
+    setActiveTool(nextPhase === "capture" ? "camera" : nextPhase === "edit" ? "layout" : "export");
+  }, []);
 
   const commitSession = useCallback((updater: (current: BoothSession) => BoothSession) => {
     setSession((current) => {
@@ -494,6 +475,28 @@ export default function PhotoboothApp() {
   }, [facingMode, selectedCameraId, startCamera]);
 
   useEffect(() => () => stopCamera(), [stopCamera]);
+
+  useEffect(() => {
+    const handleEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setInspectorOpen(false);
+      }
+    };
+    window.addEventListener("keydown", handleEscape);
+    return () => window.removeEventListener("keydown", handleEscape);
+  }, []);
+
+  useEffect(() => {
+    const compactViewport = window.matchMedia("(max-width: 900px)");
+    const closeForCompactViewport = (event?: MediaQueryListEvent) => {
+      if (event?.matches ?? compactViewport.matches) {
+        setInspectorOpen(false);
+      }
+    };
+    closeForCompactViewport();
+    compactViewport.addEventListener("change", closeForCompactViewport);
+    return () => compactViewport.removeEventListener("change", closeForCompactViewport);
+  }, []);
 
   useEffect(() => {
     let mounted = true;
@@ -618,7 +621,7 @@ export default function PhotoboothApp() {
     script.defer = true;
     script.onload = renderTurnstile;
     document.head.appendChild(script);
-  }, [turnstileWidgetId]);
+  }, [activeTool, turnstileWidgetId]);
 
   const runCountdown = useCallback(async () => {
     if (timerSeconds === 0) {
@@ -663,7 +666,12 @@ export default function PhotoboothApp() {
       return { ...current, slots };
     });
     setSelectedSlot((slot) => Math.min(slot + 1, layout.slots.length - 1));
-    setPhase(completedSlots + 1 >= layout.slots.length ? "edit" : "capture");
+    if (completedSlots + 1 >= layout.slots.length) {
+      setPhase("edit");
+      setActiveTool("filter");
+    } else {
+      setPhase("capture");
+    }
   };
 
   const handleUpload = async (file: File | undefined) => {
@@ -680,6 +688,7 @@ export default function PhotoboothApp() {
         return { ...current, slots };
       });
       setPhase("edit");
+      setActiveTool("filter");
     };
     reader.readAsDataURL(file);
   };
@@ -767,6 +776,7 @@ export default function PhotoboothApp() {
       return { ...current, slots };
     });
     setPhase("capture");
+    setActiveTool("camera");
   };
 
   const resetAll = async () => {
@@ -780,6 +790,8 @@ export default function PhotoboothApp() {
     setSelectedLayer(null);
     setExportUrl(null);
     setPhase("capture");
+    setActiveTool("camera");
+    setInspectorOpen(true);
   };
 
   const prepareExport = async () => {
@@ -794,6 +806,7 @@ export default function PhotoboothApp() {
       setExportUrl(url);
       setShareStatus("Export is ready.");
       setPhase("export");
+      setActiveTool("export");
       return blob;
     } catch {
       setShareStatus("Export failed.");
@@ -901,636 +914,78 @@ export default function PhotoboothApp() {
   };
 
   return (
-    <main className="min-h-screen bg-[#FFF8F4] text-[#35283D]">
-      <div aria-live="polite" className="sr-only">
-        {countdown ? `${countdown}` : shareStatus}
-      </div>
-
-      <header className="border-b border-[#F2DCE7] bg-white/82 backdrop-blur">
-        <div className="mx-auto flex max-w-[1480px] flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
-          <div>
-            <h1 className="font-heading text-3xl font-extrabold leading-none text-[#FF5FA2] sm:text-4xl">JepretYuk!</h1>
-            <p className="text-sm font-semibold text-[#6B5B73]">Pastel photobooth studio</p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2 text-xs font-bold text-[#6B5B73]">
-            <span className="rounded-[8px] border border-[#F2DCE7] bg-[#FFF8F4] px-3 py-2">{rendererStatus}</span>
-            <span className="rounded-[8px] border border-[#F2DCE7] bg-[#FFF8F4] px-3 py-2">{draftStatus}</span>
-          </div>
-        </div>
-      </header>
-
-      <div className="mx-auto grid max-w-[1480px] gap-4 px-4 py-4 lg:grid-cols-[minmax(0,1fr)_420px] sm:px-6">
-        <section className="grid gap-4">
-          <div className="overflow-hidden rounded-[8px] border border-[#F2DCE7] bg-white shadow-[0_16px_50px_rgba(53,40,61,0.10)]">
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#F2DCE7] px-3 py-3">
-              <div className="flex gap-2">
-                {(["capture", "edit", "export"] as const).map((item) => (
-                  <button
-                    key={item}
-                    type="button"
-                    onClick={() => setPhase(item)}
-                    className={clsx(
-                      "h-11 rounded-[8px] px-4 text-sm font-extrabold capitalize transition",
-                      phase === item ? "bg-[#35283D] text-white" : "bg-[#FFF8F4] text-[#6B5B73] hover:bg-[#FCE8F1]",
-                    )}
-                  >
-                    {item}
-                  </button>
-                ))}
-              </div>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={undo}
-                  disabled={!past.length}
-                  className="grid h-11 w-11 place-items-center rounded-[8px] bg-[#FFF8F4] text-[#35283D] transition hover:bg-[#FCE8F1] disabled:opacity-35"
-                  aria-label="Undo"
-                  title="Undo"
-                >
-                  <Undo2 size={18} />
-                </button>
-                <button
-                  type="button"
-                  onClick={redo}
-                  disabled={!future.length}
-                  className="grid h-11 w-11 place-items-center rounded-[8px] bg-[#FFF8F4] text-[#35283D] transition hover:bg-[#FCE8F1] disabled:opacity-35"
-                  aria-label="Redo"
-                  title="Redo"
-                >
-                  <Redo2 size={18} />
-                </button>
-                <button
-                  type="button"
-                  onClick={resetAll}
-                  className="grid h-11 w-11 place-items-center rounded-[8px] bg-[#FFF8F4] text-[#35283D] transition hover:bg-[#FCE8F1]"
-                  aria-label="Reset"
-                  title="Reset"
-                >
-                  <RefreshCcw size={18} />
-                </button>
-              </div>
-            </div>
-
-            <div className="grid gap-4 p-3 xl:grid-cols-[minmax(280px,0.9fr)_minmax(320px,1.1fr)]">
-              <div className="grid gap-3">
-                <div className="relative aspect-video overflow-hidden rounded-[8px] bg-[#35283D]">
-                  <video
-                    ref={videoRef}
-                    playsInline
-                    muted
-                    className={clsx("h-full w-full object-cover", facingMode === "user" && "-scale-x-100")}
-                    style={{ filter: liveCameraFilter.cssFilter }}
-                  />
-                  <div
-                    aria-hidden="true"
-                    className={clsx("camera-filter-overlay", `camera-filter-${liveCameraFilter.overlay}`)}
-                  />
-                  {!cameraReady && (
-                    <div className="absolute inset-0 grid place-items-center bg-[#35283D] px-5 text-center text-white">
-                      <div className="grid gap-4">
-                        <Camera className="mx-auto" size={46} />
-                        <button
-                          type="button"
-                          onClick={startCamera}
-                          className="mx-auto inline-flex h-12 items-center gap-2 rounded-[8px] bg-[#FF5FA2] px-5 text-sm font-extrabold text-white"
-                        >
-                          <Play size={18} />
-                          Start Camera
-                        </button>
-                        {cameraError && <p className="max-w-sm text-sm font-semibold text-[#FFD166]">{cameraError}</p>}
-                      </div>
-                    </div>
-                  )}
-                  {countdown && (
-                    <div className="absolute inset-0 grid place-items-center bg-[#35283D]/45">
-                      <span className="font-heading text-8xl font-extrabold text-white">{countdown}</span>
-                    </div>
-                  )}
-                  {session.arEffectId && cameraReady && (
-                    <div className="pointer-events-none absolute inset-0">{renderLiveArEffect(session.arEffectId)}</div>
-                  )}
-                </div>
-
-                <canvas ref={cameraCanvasRef} className="hidden" />
-
-                <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-                  <button
-                    type="button"
-                    onClick={capturePhoto}
-                    disabled={!cameraReady || Boolean(countdown)}
-                    className="inline-flex h-12 items-center justify-center gap-2 rounded-[8px] bg-[#FF5FA2] px-3 text-sm font-extrabold text-white disabled:opacity-45"
-                  >
-                    {countdown ? <Pause size={18} /> : <Camera size={18} />}
-                    Capture
-                  </button>
-                  <button
-                    type="button"
-                    onClick={switchCamera}
-                    className="inline-flex h-12 items-center justify-center gap-2 rounded-[8px] bg-[#9B7EDE] px-3 text-sm font-extrabold text-white"
-                  >
-                    <FlipHorizontal size={18} />
-                    Switch
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => fileInputRef.current?.click()}
-                    className="inline-flex h-12 items-center justify-center gap-2 rounded-[8px] bg-[#72C7F5] px-3 text-sm font-extrabold text-[#35283D]"
-                  >
-                    <Upload size={18} />
-                    Upload
-                  </button>
-                  <button
-                    type="button"
-                    onClick={clearSlot}
-                    className="inline-flex h-12 items-center justify-center gap-2 rounded-[8px] bg-[#FFD166] px-3 text-sm font-extrabold text-[#35283D]"
-                  >
-                    <Trash2 size={18} />
-                    Retake
-                  </button>
-                  <input
-                    ref={fileInputRef}
-                    type="file"
-                    accept="image/png,image/jpeg"
-                    className="hidden"
-                    onChange={(event) => void handleUpload(event.target.files?.[0])}
-                  />
-                </div>
-
-                <div className="grid gap-3 rounded-[8px] border border-[#F2DCE7] bg-[#FFF8F4] p-3">
-                  <div className="flex items-center justify-between gap-3">
-                    <div>
-                      <h2 className="font-heading text-xl font-extrabold">Camera Filters</h2>
-                      <p className="text-xs font-bold text-[#6B5B73]">Live: {liveCameraFilter.name}</p>
-                    </div>
-                    <span className="rounded-[8px] bg-white px-3 py-2 text-xs font-extrabold text-[#FF5FA2]">
-                      {cameraFilterPresets.length} live
-                    </span>
-                  </div>
-
-                  <select
-                    value={selectedCameraId}
-                    onChange={(event) => setSelectedCameraId(event.target.value)}
-                    className="h-12 rounded-[8px] border border-[#F2DCE7] bg-white px-3 text-sm font-bold outline-none focus:border-[#FF5FA2]"
-                    aria-label="Camera device"
-                  >
-                    <option value="">Default / MacBook camera</option>
-                    {cameraDevices.map((device, index) => (
-                      <option key={device.deviceId || index} value={device.deviceId}>
-                        {device.label || `Camera ${index + 1}`}
-                      </option>
-                    ))}
-                  </select>
-
-                  <div className="grid max-h-56 grid-cols-2 gap-2 overflow-auto pr-1">
-                    {cameraFilterPresets.map((filter) => (
-                      <button
-                        key={filter.id}
-                        type="button"
-                        onClick={() => setCameraFilterId(filter.id)}
-                        className={clsx(
-                          "min-h-16 rounded-[8px] border p-2 text-left transition",
-                          cameraFilterId === filter.id
-                            ? "border-[#FF5FA2] bg-white text-[#FF5FA2]"
-                            : "border-white bg-white/70 text-[#35283D] hover:bg-white",
-                        )}
-                      >
-                        <span className="block text-sm font-extrabold">{filter.name}</span>
-                        <span className="block text-xs font-bold text-[#6B5B73]">{filter.category}</span>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-4 gap-2">
-                  {timers.map((value) => (
-                    <button
-                      key={value}
-                      type="button"
-                      onClick={() => setTimerSeconds(value)}
-                      className={clsx(
-                        "inline-flex h-11 items-center justify-center gap-1 rounded-[8px] text-sm font-extrabold",
-                        timerSeconds === value ? "bg-[#35283D] text-white" : "bg-[#FFF8F4] text-[#6B5B73]",
-                      )}
-                    >
-                      <Timer size={15} />
-                      {value}s
-                    </button>
-                  ))}
-                </div>
-
-                <div className="grid grid-cols-4 gap-2">
-                  {session.slots.map((slot, index) => (
-                    <button
-                      key={`${layout.id}-${index}`}
-                      type="button"
-                      onClick={() => setSelectedSlot(index)}
-                      className={clsx(
-                        "h-16 rounded-[8px] border text-sm font-extrabold transition",
-                        selectedSlot === index ? "border-[#FF5FA2] bg-[#FCE8F1] text-[#FF5FA2]" : "border-[#F2DCE7] bg-[#FFF8F4] text-[#6B5B73]",
-                      )}
-                    >
-                      {slot ? <Check className="mx-auto mb-1" size={16} /> : <ImagePlus className="mx-auto mb-1" size={16} />}
-                      {index + 1}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="grid content-start gap-3">
-                <div className="flex items-center justify-between gap-3">
-                  <div>
-                    <p className="text-xs font-extrabold uppercase text-[#9B7EDE]">Canvas</p>
-                    <h2 className="font-heading text-2xl font-extrabold">{layout.name}</h2>
-                  </div>
-                  <span className="rounded-[8px] bg-[#FCE8F1] px-3 py-2 text-sm font-extrabold text-[#FF5FA2]">
-                    {completedSlots}/{layout.slots.length}
-                  </span>
-                </div>
-
-                <div className="grid place-items-center rounded-[8px] bg-[#FFF8F4] p-3">
-                  <canvas
-                    ref={previewCanvasRef}
-                    onPointerDown={handlePointerDown}
-                    onPointerMove={handlePointerMove}
-                    onPointerUp={handlePointerUp}
-                    className="max-h-[74vh] w-auto max-w-full touch-none rounded-[8px] shadow-[0_14px_44px_rgba(53,40,61,0.18)]"
-                    style={{ aspectRatio: `${layout.width} / ${layout.height}` }}
-                    aria-label="Photobooth preview"
-                  />
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <section className="grid gap-3 rounded-[8px] border border-[#F2DCE7] bg-white p-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="font-heading text-2xl font-extrabold">Export</h2>
-              <span className="text-sm font-semibold text-[#6B5B73]">{shareStatus}</span>
-            </div>
-            <div className="grid gap-3 md:grid-cols-[1fr_180px_170px]">
-              <select
-                value={exportSizeId}
-                onChange={(event) => setExportSizeId(event.target.value)}
-                className="h-12 rounded-[8px] border border-[#F2DCE7] bg-[#FFF8F4] px-3 text-sm font-bold outline-none focus:border-[#FF5FA2]"
-                aria-label="Export size"
-              >
-                {outputSizes.map((size) => (
-                  <option key={size.id} value={size.id}>
-                    {size.label}
-                  </option>
-                ))}
-              </select>
-              <select
-                value={exportFormat}
-                onChange={(event) => setExportFormat(event.target.value as OutputFormat)}
-                className="h-12 rounded-[8px] border border-[#F2DCE7] bg-[#FFF8F4] px-3 text-sm font-bold outline-none focus:border-[#FF5FA2]"
-                aria-label="Export format"
-              >
-                <option value="image/png">PNG</option>
-                <option value="image/jpeg">JPEG 0.92</option>
-              </select>
-              <button
-                type="button"
-                onClick={prepareExport}
-                disabled={exportBusy}
-                className="inline-flex h-12 items-center justify-center gap-2 rounded-[8px] bg-[#35283D] px-4 text-sm font-extrabold text-white disabled:opacity-45"
-              >
-                {exportBusy ? <Loader2 className="animate-spin" size={18} /> : <Wand2 size={18} />}
-                Render
-              </button>
-            </div>
-            <div className="grid gap-2 sm:grid-cols-3">
-              <button
-                type="button"
-                onClick={downloadExport}
-                disabled={exportBusy}
-                className="inline-flex h-12 items-center justify-center gap-2 rounded-[8px] bg-[#FF5FA2] px-4 text-sm font-extrabold text-white disabled:opacity-45"
-              >
-                <Download size={18} />
-                Download
-              </button>
-              <button
-                type="button"
-                onClick={shareLocalFile}
-                disabled={exportBusy}
-                className="inline-flex h-12 items-center justify-center gap-2 rounded-[8px] bg-[#77DDB5] px-4 text-sm font-extrabold text-[#35283D] disabled:opacity-45"
-              >
-                <Share2 size={18} />
-                Share File
-              </button>
-              <button
-                type="button"
-                onClick={createHostedLink}
-                disabled={exportBusy}
-                className="inline-flex h-12 items-center justify-center gap-2 rounded-[8px] bg-[#9B7EDE] px-4 text-sm font-extrabold text-white disabled:opacity-45"
-              >
-                <Link2 size={18} />
-                Public Link
-              </button>
-            </div>
-            {turnstileSiteKey && <div id="turnstile-widget" className="min-h-[65px]" />}
-            {exportUrl && (
-              <a
-                href={exportUrl}
-                download={`jepretyuk.${exportFormat === "image/png" ? "png" : "jpg"}`}
-                className="text-sm font-extrabold text-[#FF5FA2] underline"
-              >
-                Open latest export
-              </a>
-            )}
-          </section>
-        </section>
-
-        <aside className="grid content-start gap-4">
-          <section className="rounded-[8px] border border-[#F2DCE7] bg-white p-3">
-            <div className="mb-3 flex items-center justify-between">
-              <h2 className="font-heading text-xl font-extrabold">Layouts</h2>
-              <span className="text-xs font-bold text-[#6B5B73]">{layoutTemplates.length} total</span>
-            </div>
-            <div className="grid max-h-80 gap-2 overflow-auto pr-1">
-              {layoutTemplates.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => setLayout(item.id)}
-                  className={clsx(
-                    "grid min-h-16 grid-cols-[54px_1fr] items-center gap-3 rounded-[8px] border p-2 text-left transition",
-                    session.layoutId === item.id ? "border-[#FF5FA2] bg-[#FCE8F1]" : "border-[#F2DCE7] bg-[#FFF8F4] hover:bg-[#FCE8F1]",
-                  )}
-                >
-                  <span className="relative block h-12 rounded-[6px] bg-white">
-                    {item.slots.map((slot, index) => (
-                      <span
-                        key={index}
-                        className="absolute rounded-[3px] bg-[#FF5FA2]/60"
-                        style={{
-                          left: `${slot.x * 100}%`,
-                          top: `${slot.y * 100}%`,
-                          width: `${slot.width * 100}%`,
-                          height: `${slot.height * 100}%`,
-                        }}
-                      />
-                    ))}
-                  </span>
-                  <span>
-                    <span className="block text-sm font-extrabold">{item.name}</span>
-                    <span className="block text-xs font-bold text-[#6B5B73]">{item.group}</span>
-                  </span>
-                </button>
-              ))}
-            </div>
-          </section>
-
-          <section className="rounded-[8px] border border-[#F2DCE7] bg-white p-3">
-            <div className="mb-3 flex items-center justify-between">
-              <h2 className="font-heading text-xl font-extrabold">Photo Filters</h2>
-              <span className="text-xs font-bold text-[#6B5B73]">{filterPresets.length} total</span>
-            </div>
-            <label className="mb-3 flex items-center gap-2 text-sm font-bold text-[#6B5B73]">
-              <input
-                type="checkbox"
-                checked={session.usePerSlotFilters}
-                onChange={(event) => commitSession((current) => ({ ...current, usePerSlotFilters: event.target.checked }))}
-                className="h-5 w-5 accent-[#FF5FA2]"
-              />
-              Per-slot filter
-            </label>
-            <div className="mb-3 grid grid-cols-2 gap-2">
-              {filterCategories.map((category) => (
-                <button
-                  key={category}
-                  type="button"
-                  onClick={() => setSelectedFilterCategory(category)}
-                  className={clsx(
-                    "min-h-11 rounded-[8px] px-2 text-xs font-extrabold",
-                    selectedFilterCategory === category ? "bg-[#35283D] text-white" : "bg-[#FFF8F4] text-[#6B5B73]",
-                  )}
-                >
-                  {category}
-                </button>
-              ))}
-            </div>
-            <div className="grid max-h-72 grid-cols-2 gap-2 overflow-auto pr-1">
-              {filterPresets
-                .filter((preset) => preset.category === selectedFilterCategory)
-                .map((preset) => {
-                  const active = session.usePerSlotFilters && selectedPhoto ? selectedPhoto.filterId === preset.id : session.globalFilterId === preset.id;
-                  return (
-                    <button
-                      key={preset.id}
-                      type="button"
-                      onClick={() => applyFilterPreset(preset.id)}
-                      className={clsx(
-                        "min-h-16 rounded-[8px] border p-2 text-left transition",
-                        active ? "border-[#FF5FA2] bg-[#FCE8F1]" : "border-[#F2DCE7] bg-[#FFF8F4] hover:bg-[#FCE8F1]",
-                      )}
-                    >
-                      <span className="block text-sm font-extrabold">{preset.name}</span>
-                      <span className="block text-xs font-semibold text-[#6B5B73]">{preset.description}</span>
-                    </button>
-                  );
-                })}
-            </div>
-          </section>
-
-          <section className="rounded-[8px] border border-[#F2DCE7] bg-white p-3">
-            <h2 className="mb-3 font-heading text-xl font-extrabold">Photo Adjust</h2>
-            <div className="grid gap-3">
-              <label className="grid gap-1 text-sm font-bold text-[#6B5B73]">
-                <span className="inline-flex items-center gap-2">
-                  <ZoomIn size={16} />
-                  Zoom
-                </span>
-                <input
-                  type="range"
-                  min="1"
-                  max="2.4"
-                  step="0.01"
-                  disabled={!selectedPhoto}
-                  value={selectedPhoto?.zoom ?? 1}
-                  onChange={(event) => updateSelectedPhoto({ zoom: Number(event.target.value) })}
-                  className="accent-[#FF5FA2]"
-                />
-              </label>
-              <label className="grid gap-1 text-sm font-bold text-[#6B5B73]">
-                X
-                <input
-                  type="range"
-                  min="-1"
-                  max="1"
-                  step="0.01"
-                  disabled={!selectedPhoto}
-                  value={selectedPhoto?.offsetX ?? 0}
-                  onChange={(event) => updateSelectedPhoto({ offsetX: Number(event.target.value) })}
-                  className="accent-[#9B7EDE]"
-                />
-              </label>
-              <label className="grid gap-1 text-sm font-bold text-[#6B5B73]">
-                Y
-                <input
-                  type="range"
-                  min="-1"
-                  max="1"
-                  step="0.01"
-                  disabled={!selectedPhoto}
-                  value={selectedPhoto?.offsetY ?? 0}
-                  onChange={(event) => updateSelectedPhoto({ offsetY: Number(event.target.value) })}
-                  className="accent-[#72C7F5]"
-                />
-              </label>
-              <p className="text-xs font-bold text-[#6B5B73]">Active: {activeFilter.name}</p>
-            </div>
-          </section>
-
-          <section className="rounded-[8px] border border-[#F2DCE7] bg-white p-3">
-            <div className="mb-3 flex items-center justify-between">
-              <h2 className="font-heading text-xl font-extrabold">Frames</h2>
-              <span className="text-xs font-bold text-[#6B5B73]">{themePacks.length} packs</span>
-            </div>
-            <div className="grid grid-cols-2 gap-2">
-              {themePacks.map((theme) => (
-                <button
-                  key={theme.id}
-                  type="button"
-                  onClick={() => commitSession((current) => ({ ...current, themeId: theme.id }))}
-                  className={clsx(
-                    "min-h-14 rounded-[8px] border p-2 text-left text-sm font-extrabold transition",
-                    session.themeId === theme.id ? "border-[#FF5FA2] bg-[#FCE8F1]" : "border-[#F2DCE7] bg-[#FFF8F4]",
-                  )}
-                >
-                  <span className="mb-1 block h-2 rounded-[4px]" style={{ background: `linear-gradient(90deg, ${theme.accent}, ${theme.secondary})` }} />
-                  {theme.name}
-                </button>
-              ))}
-            </div>
-          </section>
-
-          <section className="rounded-[8px] border border-[#F2DCE7] bg-white p-3">
-            <div className="mb-3 flex items-center justify-between">
-              <h2 className="font-heading text-xl font-extrabold">Stickers</h2>
-              <span className="text-xs font-bold text-[#6B5B73]">{stickerAssets.length} assets</span>
-            </div>
-            <div className="mb-3 grid grid-cols-3 gap-2">
-              {stickerCategories.map((category) => (
-                <button
-                  key={category}
-                  type="button"
-                  onClick={() => setSelectedStickerCategory(category)}
-                  className={clsx(
-                    "h-11 rounded-[8px] text-xs font-extrabold",
-                    selectedStickerCategory === category ? "bg-[#35283D] text-white" : "bg-[#FFF8F4] text-[#6B5B73]",
-                  )}
-                >
-                  {category}
-                </button>
-              ))}
-            </div>
-            <div className="grid max-h-44 grid-cols-3 gap-2 overflow-auto pr-1">
-              {filteredStickers.map((sticker) => (
-                <button
-                  key={sticker.id}
-                  type="button"
-                  onClick={() => addSticker(sticker.id)}
-                  className="min-h-14 rounded-[8px] border border-[#F2DCE7] px-2 text-xs font-extrabold text-white"
-                  style={{ backgroundColor: sticker.color }}
-                >
-                  {sticker.text}
-                </button>
-              ))}
-            </div>
-          </section>
-
-          <section className="rounded-[8px] border border-[#F2DCE7] bg-white p-3">
-            <h2 className="mb-3 font-heading text-xl font-extrabold">Text</h2>
-            <div className="grid gap-2">
-              <input
-                value={textValue}
-                onChange={(event) => setTextValue(event.target.value)}
-                maxLength={32}
-                className="h-12 rounded-[8px] border border-[#F2DCE7] bg-[#FFF8F4] px-3 text-sm font-bold outline-none focus:border-[#FF5FA2]"
-                aria-label="Text layer"
-              />
-              <div className="grid grid-cols-[1fr_44px] gap-2">
-                <button
-                  type="button"
-                  onClick={addText}
-                  className="inline-flex h-11 items-center justify-center gap-2 rounded-[8px] bg-[#FF5FA2] px-4 text-sm font-extrabold text-white"
-                >
-                  <Type size={17} />
-                  Add Text
-                </button>
-                <button
-                  type="button"
-                  onClick={removeSelectedLayer}
-                  disabled={!selectedLayer}
-                  className="grid h-11 place-items-center rounded-[8px] bg-[#FFF8F4] text-[#35283D] disabled:opacity-35"
-                  aria-label="Remove selected layer"
-                  title="Remove selected layer"
-                >
-                  <Eraser size={17} />
-                </button>
-              </div>
-              <div className="flex flex-wrap gap-2">
-                {textColors.map((color) => (
-                  <button
-                    key={color}
-                    type="button"
-                    onClick={() => {
-                      if (selectedLayer?.type !== "text") {
-                        return;
-                      }
-                      commitSession((current) => ({
-                        ...current,
-                        texts: current.texts.map((layer) => (layer.id === selectedLayer.id ? { ...layer, color } : layer)),
-                      }));
-                    }}
-                    className="h-11 w-11 rounded-[8px] border border-[#F2DCE7]"
-                    style={{ backgroundColor: color }}
-                    aria-label={`Set text color ${color}`}
-                    title={`Set text color ${color}`}
-                  />
-                ))}
-              </div>
-            </div>
-          </section>
-
-          <section className="rounded-[8px] border border-[#F2DCE7] bg-white p-3">
-            <div className="mb-3 flex items-center justify-between">
-              <h2 className="font-heading text-xl font-extrabold">AR</h2>
-              <span className="text-xs font-bold text-[#6B5B73]">{displayedArState}</span>
-            </div>
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setArWorkerState("idle");
-                  commitSession((current) => ({ ...current, arEffectId: null }));
-                }}
-                className={clsx("h-12 rounded-[8px] text-sm font-extrabold", !session.arEffectId ? "bg-[#35283D] text-white" : "bg-[#FFF8F4] text-[#6B5B73]")}
-              >
-                Off
-              </button>
-              {arEffects.map((effect) => (
-                <button
-                  key={effect.id}
-                  type="button"
-                  onClick={() => {
-                    setArWorkerState("loading");
-                    commitSession((current) => ({ ...current, arEffectId: effect.id }));
-                  }}
-                  className={clsx(
-                    "min-h-12 rounded-[8px] px-2 text-sm font-extrabold",
-                    session.arEffectId === effect.id ? "bg-[#9B7EDE] text-white" : "bg-[#FFF8F4] text-[#6B5B73]",
-                  )}
-                >
-                  <Sparkles className="mx-auto mb-1" size={16} />
-                  {effect.name}
-                </button>
-              ))}
-            </div>
-          </section>
-        </aside>
-      </div>
-    </main>
+    <PhotoboothStudioView
+      phase={phase}
+      activeTool={activeTool}
+      inspectorOpen={inspectorOpen}
+      session={session}
+      layout={layout}
+      selectedSlot={selectedSlot}
+      selectedPhoto={selectedPhoto}
+      selectedLayer={selectedLayer}
+      completedSlots={completedSlots}
+      pastCount={past.length}
+      futureCount={future.length}
+      rendererStatus={rendererStatus}
+      draftStatus={draftStatus}
+      shareStatus={shareStatus}
+      cameraError={cameraError}
+      cameraReady={cameraReady}
+      facingMode={facingMode}
+      countdown={countdown}
+      cameraDevices={cameraDevices}
+      selectedCameraId={selectedCameraId}
+      cameraFilterId={cameraFilterId}
+      liveCameraFilter={liveCameraFilter}
+      timerSeconds={timerSeconds}
+      displayedArState={displayedArState}
+      textValue={textValue}
+      exportSizeId={exportSizeId}
+      exportFormat={exportFormat}
+      exportUrl={exportUrl}
+      exportBusy={exportBusy}
+      turnstileSiteKey={turnstileSiteKey}
+      videoRef={videoRef}
+      cameraCanvasRef={cameraCanvasRef}
+      previewCanvasRef={previewCanvasRef}
+      fileInputRef={fileInputRef}
+      renderArEffect={renderLiveArEffect}
+      commitSession={commitSession}
+      onPhaseChange={changePhase}
+      onToolSelect={activateTool}
+      onCloseInspector={() => setInspectorOpen(false)}
+      onUndo={undo}
+      onRedo={redo}
+      onReset={() => void resetAll()}
+      onStartCamera={() => void startCamera()}
+      onCapture={() => void capturePhoto()}
+      onSwitchCamera={() => void switchCamera()}
+      onUpload={handleUpload}
+      onClearSlot={clearSlot}
+      onCameraDeviceChange={setSelectedCameraId}
+      onCameraFilterChange={setCameraFilterId}
+      onTimerChange={setTimerSeconds}
+      onArEffectChange={(effectId) => {
+        setArWorkerState(effectId ? "loading" : "idle");
+        commitSession((current) => ({ ...current, arEffectId: effectId }));
+      }}
+      onSlotChange={setSelectedSlot}
+      onLayoutChange={setLayout}
+      onFilterApply={applyFilterPreset}
+      onPhotoUpdate={updateSelectedPhoto}
+      onAddSticker={addSticker}
+      onTextValueChange={setTextValue}
+      onAddText={addText}
+      onRemoveLayer={removeSelectedLayer}
+      onPointerDown={handlePointerDown}
+      onPointerMove={handlePointerMove}
+      onPointerUp={handlePointerUp}
+      onExportSizeChange={setExportSizeId}
+      onExportFormatChange={setExportFormat}
+      onPrepareExport={() => void prepareExport()}
+      onDownload={() => void downloadExport()}
+      onShareFile={() => void shareLocalFile()}
+      onCreateLink={() => void createHostedLink()}
+    />
   );
 }
