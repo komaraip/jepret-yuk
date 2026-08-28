@@ -6,27 +6,24 @@ import { clsx } from "clsx";
 
 export type StudioToolId =
   | "camera"
-  | "ar"
   | "layout"
-  | "filter"
-  | "adjust"
-  | "frame"
-  | "stickers"
-  | "text"
+  | "edit"
   | "export";
 
 export type StudioToolItem = {
   id: StudioToolId;
   label: string;
   icon: ComponentType<{ size?: number; strokeWidth?: number }>;
+  disabled?: boolean;
+  disabledReason?: string;
 };
 
 type StudioShellProps = {
   header: ReactNode;
   tools: ReactNode;
+  photos: ReactNode;
   stage: ReactNode;
   inspector: ReactNode;
-  dock: ReactNode;
   inspectorOpen: boolean;
   onCloseInspector: () => void;
 };
@@ -34,9 +31,9 @@ type StudioShellProps = {
 export function StudioShell({
   header,
   tools,
+  photos,
   stage,
   inspector,
-  dock,
   inspectorOpen,
   onCloseInspector,
 }: StudioShellProps) {
@@ -44,10 +41,17 @@ export function StudioShell({
     <main className="studio-shell">
       <header className="studio-header">{header}</header>
       <div className="studio-workspace">
-        <aside className="studio-rail" aria-label="Creative tools">
-          {tools}
-        </aside>
-        <section className="studio-stage">{stage}</section>
+        <div className="studio-main">
+          <section className="studio-stage">{stage}</section>
+          <div className="studio-bottom-bar">
+            <nav className="studio-toolbar" aria-label="Creative tools">
+              {tools}
+            </nav>
+            <aside className="studio-photo-card" aria-label="Photo results">
+              {photos}
+            </aside>
+          </div>
+        </div>
         <button
           type="button"
           className={clsx("studio-inspector-backdrop", inspectorOpen && "is-visible")}
@@ -57,18 +61,17 @@ export function StudioShell({
         />
         <aside className={clsx("studio-inspector", inspectorOpen && "is-open")}>{inspector}</aside>
       </div>
-      <footer className="studio-dock">{dock}</footer>
     </main>
   );
 }
 
-type StudioToolRailProps = {
+type StudioToolbarProps = {
   items: StudioToolItem[];
   activeTool: StudioToolId;
   onSelect: (tool: StudioToolId) => void;
 };
 
-export function StudioToolRail({ items, activeTool, onSelect }: StudioToolRailProps) {
+export function StudioToolbar({ items, activeTool, onSelect }: StudioToolbarProps) {
   return (
     <div className="studio-tool-list">
       {items.map((item) => {
@@ -79,10 +82,11 @@ export function StudioToolRail({ items, activeTool, onSelect }: StudioToolRailPr
             key={item.id}
             type="button"
             onClick={() => onSelect(item.id)}
+            disabled={item.disabled}
             className={clsx("studio-tool-button", active && "is-active")}
             aria-pressed={active}
-            aria-label={item.label}
-            title={item.label}
+            aria-label={item.disabledReason ? `${item.label}: ${item.disabledReason}` : item.label}
+            title={item.disabledReason ?? item.label}
           >
             <span className="studio-tool-icon">
               <Icon size={20} strokeWidth={2.4} />

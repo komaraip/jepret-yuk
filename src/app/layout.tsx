@@ -16,7 +16,7 @@ const nunitoSans = Nunito_Sans({
 
 export const metadata: Metadata = {
   title: "JepretYuk! Online Photobooth",
-  description: "A playful pastel photobooth for camera capture, cute filters, frames, stickers, and local downloads.",
+  description: "A playful pastel photobooth for camera capture, cute filters, frames, and local downloads.",
   applicationName: "JepretYuk!",
   openGraph: {
     title: "JepretYuk! Online Photobooth",

@@ -54,19 +54,20 @@ export type ThemePack = {
   caption: string;
 };
 
-export type StickerAsset = {
-  id: string;
-  name: string;
-  category: "Love" | "Cute" | "Party" | "Film" | "Y2K" | "Minimal";
-  color: string;
-  text: string;
-};
-
 export type ArEffect = {
   id: string;
   name: string;
   maxFaces: 2;
   anchors: Array<"forehead" | "cheeks" | "ears" | "eyes">;
+};
+
+export type TrackedFace = {
+  centerX: number;
+  centerY: number;
+  width: number;
+  height: number;
+  rotation: number;
+  yaw: number;
 };
 
 export type CameraFilterOverlay =
@@ -110,33 +111,12 @@ export type SlotPhoto = {
   filterId?: string;
 };
 
-export type StickerLayer = {
-  id: string;
-  stickerId: string;
-  x: number;
-  y: number;
-  size: number;
-  rotation: number;
-};
-
-export type TextLayer = {
-  id: string;
-  text: string;
-  x: number;
-  y: number;
-  size: number;
-  color: string;
-  rotation: number;
-};
-
 export type BoothSession = {
   layoutId: string;
   themeId: string;
   globalFilterId: string;
   usePerSlotFilters: boolean;
   slots: Array<SlotPhoto | null>;
-  stickers: StickerLayer[];
-  texts: TextLayer[];
   arEffectId: string | null;
   updatedAt: number;
 };

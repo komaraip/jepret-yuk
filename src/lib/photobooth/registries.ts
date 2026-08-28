@@ -4,7 +4,6 @@ import type {
   FilterPreset,
   LayoutTemplate,
   OutputSize,
-  StickerAsset,
   ThemePack,
 } from "./types";
 
@@ -119,77 +118,6 @@ export const themePacks: ThemePack[] = [
   { id: "minimal", name: "Minimal", accent: "#35283D", secondary: "#FFF8F4", pattern: "minimal", caption: "JEPRETYUK" },
 ];
 
-const stickerNames = [
-  ["love-heart", "Heart", "Love", "#FF5FA2", "LOVE"],
-  ["love-spark", "Spark Love", "Love", "#FF7BAC", "XOXO"],
-  ["love-arrow", "Arrow", "Love", "#E9476A", "KISS"],
-  ["love-mail", "Mail", "Love", "#FF8FB8", "MAIL"],
-  ["love-ring", "Ring", "Love", "#FFD166", "YES"],
-  ["love-bloom", "Bloom", "Love", "#FF5FA2", "BLOOM"],
-  ["love-lock", "Lock", "Love", "#9B7EDE", "LOCK"],
-  ["love-lace", "Lace", "Love", "#F8D9E8", "LACE"],
-  ["love-cupid", "Cupid", "Love", "#E9476A", "CUPID"],
-  ["love-note", "Note", "Love", "#FF7BAC", "NOTE"],
-  ["cute-bow", "Bow", "Cute", "#FF9CC9", "BOW"],
-  ["cute-cloud", "Cloud", "Cute", "#72C7F5", "SOFT"],
-  ["cute-star", "Star", "Cute", "#FFD166", "STAR"],
-  ["cute-mochi", "Mochi", "Cute", "#F8D9E8", "MOCHI"],
-  ["cute-ribbon", "Ribbon", "Cute", "#FF5FA2", "RIBBON"],
-  ["cute-smile", "Smile", "Cute", "#77DDB5", "SMILE"],
-  ["cute-soda", "Soda", "Cute", "#72C7F5", "SODA"],
-  ["cute-cake", "Cake", "Cute", "#FFD166", "CAKE"],
-  ["cute-candy", "Candy", "Cute", "#FF8A3D", "CANDY"],
-  ["cute-plush", "Plush", "Cute", "#B98262", "PLUSH"],
-  ["party-confetti", "Confetti", "Party", "#FF8A3D", "POP"],
-  ["party-disco", "Disco", "Party", "#9B7EDE", "DISCO"],
-  ["party-balloon", "Balloon", "Party", "#FF5FA2", "BALLOON"],
-  ["party-crown", "Crown", "Party", "#FFD166", "CROWN"],
-  ["party-ticket", "Ticket", "Party", "#72C7F5", "TICKET"],
-  ["party-cup", "Cup", "Party", "#77DDB5", "CHEERS"],
-  ["party-flash", "Flash", "Party", "#F9F871", "FLASH"],
-  ["party-rave", "Rave", "Party", "#6D4BFF", "RAVE"],
-  ["party-bday", "Bday", "Party", "#FF8A3D", "BDAY"],
-  ["party-woo", "Woo", "Party", "#FF5FA2", "WOO"],
-  ["film-clap", "Clap", "Film", "#35283D", "TAKE 1"],
-  ["film-roll", "Roll", "Film", "#111111", "35MM"],
-  ["film-frame", "Frame", "Film", "#E8D9C5", "FRAME"],
-  ["film-flash", "Flash", "Film", "#FFD166", "FLASH"],
-  ["film-star", "Movie Star", "Film", "#FF5FA2", "STAR"],
-  ["film-ticket", "Cinema Ticket", "Film", "#E9476A", "CINEMA"],
-  ["film-vhs", "VHS", "Film", "#35283D", "VHS"],
-  ["film-noir", "Noir", "Film", "#444444", "NOIR"],
-  ["film-popcorn", "Popcorn", "Film", "#FFD166", "SNACK"],
-  ["film-scene", "Scene", "Film", "#9B7EDE", "SCENE"],
-  ["y2k-chrome", "Chrome", "Y2K", "#B9C7FF", "CHROME"],
-  ["y2k-pixel", "Pixel", "Y2K", "#6D4BFF", "PIXEL"],
-  ["y2k-bubble", "Bubble", "Y2K", "#72C7F5", "BUBBLE"],
-  ["y2k-gloss", "Gloss", "Y2K", "#FF5FA2", "GLOSS"],
-  ["y2k-dialup", "Dialup", "Y2K", "#77DDB5", "DIALUP"],
-  ["y2k-cd", "CD", "Y2K", "#F8D9E8", "CD"],
-  ["y2k-gem", "Gem", "Y2K", "#9B7EDE", "GEM"],
-  ["y2k-star", "Y2K Star", "Y2K", "#FFD166", "STAR"],
-  ["y2k-net", "Net", "Y2K", "#72C7F5", "NET"],
-  ["y2k-chat", "Chat", "Y2K", "#FF8A3D", "CHAT"],
-  ["minimal-dot", "Dot", "Minimal", "#35283D", "DOT"],
-  ["minimal-line", "Line", "Minimal", "#35283D", "LINE"],
-  ["minimal-plus", "Plus", "Minimal", "#35283D", "PLUS"],
-  ["minimal-date", "Date", "Minimal", "#35283D", "DATE"],
-  ["minimal-smile", "Tiny Smile", "Minimal", "#35283D", "SMILE"],
-  ["minimal-label", "Label", "Minimal", "#35283D", "LABEL"],
-  ["minimal-corner", "Corner", "Minimal", "#35283D", "CORNER"],
-  ["minimal-tape", "Tape", "Minimal", "#EEE2D0", "TAPE"],
-  ["minimal-check", "Check", "Minimal", "#35283D", "CHECK"],
-  ["minimal-sign", "Sign", "Minimal", "#35283D", "SIGN"],
-] as const;
-
-export const stickerAssets: StickerAsset[] = stickerNames.map(([id, name, category, color, text]) => ({
-  id,
-  name,
-  category,
-  color,
-  text,
-})) as StickerAsset[];
-
 export const arEffects: ArEffect[] = [
   { id: "heart-crown", name: "Heart Crown", maxFaces: 2, anchors: ["forehead"] },
   { id: "love-halo", name: "Love Halo", maxFaces: 2, anchors: ["forehead"] },
@@ -218,8 +146,6 @@ export const defaultSession = (): import("./types").BoothSession => {
     globalFilterId: "natural-soft",
     usePerSlotFilters: false,
     slots: Array.from({ length: layout.slots.length }, () => null),
-    stickers: [],
-    texts: [],
     arEffectId: null,
     updatedAt: Date.now(),
   };
@@ -228,4 +154,3 @@ export const defaultSession = (): import("./types").BoothSession => {
 export const getFilterById = (id: string) => filterPresets.find((item) => item.id === id) ?? filterPresets[0];
 export const getLayoutById = (id: string) => layoutTemplates.find((item) => item.id === id) ?? layoutTemplates[0];
 export const getThemeById = (id: string) => themePacks.find((item) => item.id === id) ?? themePacks[0];
-export const getStickerById = (id: string) => stickerAssets.find((item) => item.id === id) ?? stickerAssets[0];

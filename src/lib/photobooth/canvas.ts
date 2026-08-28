@@ -2,7 +2,6 @@ import {
   filterPresets,
   getFilterById,
   getLayoutById,
-  getStickerById,
   getThemeById,
 } from "./registries";
 import type {
@@ -14,6 +13,7 @@ import type {
   OutputSize,
   SlotPhoto,
 } from "./types";
+import { calculateCoverPlacement, calculatePhotoPlacement } from "./geometry";
 
 type RenderOptions = {
   target?: OutputSize;
@@ -153,14 +153,38 @@ const drawPhoto = async (
   drawRoundedRect(context, -width / 2, -height / 2, width, height, Math.min(width, height) * 0.035);
   context.clip();
 
-  const baseScale = Math.max(width / image.width, height / image.height) * photo.zoom;
-  const drawWidth = image.width * baseScale;
-  const drawHeight = image.height * baseScale;
-  const dx = -drawWidth / 2 + photo.offsetX * width * 0.35;
-  const dy = -drawHeight / 2 + photo.offsetY * height * 0.35;
+  const placement = calculatePhotoPlacement(
+    image.width,
+    image.height,
+    width,
+    height,
+    photo.zoom,
+    photo.offsetX,
+    photo.offsetY,
+  );
+  const hasLetterbox = placement.width < width - 0.5 || placement.height < height - 0.5;
+  const filterCss = filterToCss(filter);
 
-  context.filter = filterToCss(filter);
-  context.drawImage(image, dx, dy, drawWidth, drawHeight);
+  context.imageSmoothingEnabled = true;
+  context.imageSmoothingQuality = "high";
+
+  if (hasLetterbox) {
+    const backdrop = calculateCoverPlacement(image.width, image.height, width, height);
+    const blur = Math.max(8, Math.min(width, height) * 0.035);
+    context.save();
+    context.globalAlpha = 0.62;
+    context.filter = `${filterCss} blur(${blur}px) brightness(82%) saturate(90%)`;
+    context.drawImage(image, backdrop.x, backdrop.y, backdrop.width, backdrop.height);
+    context.restore();
+
+    context.save();
+    context.fillStyle = "rgba(255, 248, 244, 0.16)";
+    context.fillRect(-width / 2, -height / 2, width, height);
+    context.restore();
+  }
+
+  context.filter = filterCss;
+  context.drawImage(image, placement.x, placement.y, placement.width, placement.height);
   context.filter = "none";
   context.restore();
 };
@@ -208,38 +232,6 @@ const drawWarmth = (context: CanvasRenderingContext2D, width: number, height: nu
   context.restore();
 };
 
-const drawSticker = (
-  context: CanvasRenderingContext2D,
-  stickerId: string,
-  x: number,
-  y: number,
-  size: number,
-  rotation: number,
-  canvasWidth: number,
-  canvasHeight: number,
-) => {
-  const sticker = getStickerById(stickerId);
-  const px = x * canvasWidth;
-  const py = y * canvasHeight;
-  const baseSize = size * Math.min(canvasWidth, canvasHeight);
-
-  context.save();
-  context.translate(px, py);
-  context.rotate((rotation * Math.PI) / 180);
-  context.fillStyle = sticker.color;
-  context.strokeStyle = "#35283D";
-  context.lineWidth = Math.max(2, baseSize * 0.035);
-  drawRoundedRect(context, -baseSize * 0.58, -baseSize * 0.32, baseSize * 1.16, baseSize * 0.64, baseSize * 0.2);
-  context.fill();
-  context.stroke();
-  context.fillStyle = "#FFF8F4";
-  context.font = `800 ${Math.max(12, baseSize * 0.22)}px Fredoka, Arial, sans-serif`;
-  context.textAlign = "center";
-  context.textBaseline = "middle";
-  context.fillText(sticker.text, 0, 0);
-  context.restore();
-};
-
 export const renderBoothToCanvas = async (
   canvas: HTMLCanvasElement,
   session: BoothSession,
@@ -276,8 +268,8 @@ export const renderBoothToCanvas = async (
     const height = frame.height * target.height;
     const photo = session.slots[index];
     context.save();
-    context.strokeStyle = options.selectedSlot === index ? "#FF5FA2" : theme.accent;
-    context.lineWidth = options.selectedSlot === index ? Math.max(6, target.width * 0.006) : Math.max(4, target.width * 0.004);
+    context.strokeStyle = theme.accent;
+    context.lineWidth = Math.max(4, target.width * 0.004);
     drawRoundedRect(context, x, y, width, height, Math.min(width, height) * 0.035);
     context.fillStyle = "#FFFFFF";
     context.fill();
@@ -298,6 +290,15 @@ export const renderBoothToCanvas = async (
       context.fill();
       context.restore();
     }
+
+    if (options.selectedSlot === index) {
+      context.save();
+      context.strokeStyle = "#FF5FA2";
+      context.lineWidth = Math.max(6, target.width * 0.006);
+      drawRoundedRect(context, x, y, width, height, Math.min(width, height) * 0.035);
+      context.stroke();
+      context.restore();
+    }
   }
 
   context.save();
@@ -306,25 +307,6 @@ export const renderBoothToCanvas = async (
   context.textAlign = "center";
   context.fillText(theme.caption, target.width / 2, target.height * 0.975);
   context.restore();
-
-  for (const layer of session.stickers) {
-    drawSticker(context, layer.stickerId, layer.x, layer.y, layer.size, layer.rotation, target.width, target.height);
-  }
-
-  for (const layer of session.texts) {
-    context.save();
-    context.translate(layer.x * target.width, layer.y * target.height);
-    context.rotate((layer.rotation * Math.PI) / 180);
-    context.fillStyle = layer.color;
-    context.strokeStyle = "#FFF8F4";
-    context.lineWidth = Math.max(2, layer.size * 0.06);
-    context.textAlign = "center";
-    context.textBaseline = "middle";
-    context.font = `800 ${layer.size * Math.min(target.width, target.height)}px Fredoka, Arial, sans-serif`;
-    context.strokeText(layer.text, 0, 0);
-    context.fillText(layer.text, 0, 0);
-    context.restore();
-  }
 
   return canvas;
 };
@@ -359,26 +341,3 @@ export const getFilterCategories = () =>
     }
     return categories;
   }, []);
-
-export const estimateLayerHit = (
-  session: BoothSession,
-  x: number,
-  y: number,
-) => {
-  for (let index = session.stickers.length - 1; index >= 0; index -= 1) {
-    const layer = session.stickers[index];
-    const distance = Math.hypot(layer.x - x, layer.y - y);
-    if (distance <= layer.size * 0.7) {
-      return { type: "sticker" as const, id: layer.id };
-    }
-  }
-
-  for (let index = session.texts.length - 1; index >= 0; index -= 1) {
-    const layer = session.texts[index];
-    if (Math.abs(layer.x - x) <= layer.size * 3 && Math.abs(layer.y - y) <= layer.size) {
-      return { type: "text" as const, id: layer.id };
-    }
-  }
-
-  return null;
-};

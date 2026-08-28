@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { clsx } from "clsx";
 import { drawCameraFilterOverlay, getCameraFilterById } from "@/lib/photobooth/camera-filters";
 import {
@@ -9,20 +9,26 @@ import {
   outputSizes,
 } from "@/lib/photobooth/registries";
 import {
-  estimateLayerHit,
   exportBoothBlob,
   renderBoothToCanvas,
 } from "@/lib/photobooth/canvas";
 import { clearDraftSession, loadDraftSession, saveDraftSession } from "@/lib/photobooth/draft-store";
+import {
+  mapTrackedFaceToCover,
+  mirrorTrackedFace,
+  smoothTrackedFaces,
+} from "@/lib/photobooth/face-tracking";
 import { detectPixiRenderer } from "@/lib/photobooth/pixi-renderer";
-import type { BoothSession, OutputFormat, SlotPhoto } from "@/lib/photobooth/types";
+import type { BoothSession, OutputFormat, SlotPhoto, TrackedFace } from "@/lib/photobooth/types";
 import type { StudioToolId } from "./StudioChrome";
 import PhotoboothStudioView from "./PhotoboothStudioView";
 
 type Phase = "capture" | "edit" | "export";
-type FacingMode = "user" | "environment";
-type DragTarget = { type: "sticker" | "text"; id: string } | null;
 type ArWorkerState = "idle" | "loading" | "ready" | "fallback";
+type FaceWorkerResponse =
+  | { type: "ready"; delegate: "GPU" | "CPU" }
+  | { type: "faces"; faces: TrackedFace[]; timestamp: number }
+  | { type: "fallback" };
 
 const turnstileSiteKey = process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY;
 
@@ -45,8 +51,6 @@ declare global {
 const cloneSession = (session: BoothSession): BoothSession => ({
   ...session,
   slots: session.slots.map((slot) => (slot ? { ...slot } : null)),
-  stickers: session.stickers.map((layer) => ({ ...layer })),
-  texts: session.texts.map((layer) => ({ ...layer })),
 });
 
 const withLayoutSlots = (session: BoothSession, layoutId = session.layoutId): BoothSession => {
@@ -133,11 +137,103 @@ const drawBird = (
   context.restore();
 };
 
+const drawTrackedArEffect = (
+  context: CanvasRenderingContext2D,
+  effectId: string,
+  face: TrackedFace,
+  canvasWidth: number,
+  canvasHeight: number,
+) => {
+  const faceWidth = clamp(face.width * canvasWidth * 1.55, canvasWidth * 0.08, canvasWidth * 0.82);
+  const centerX = face.centerX * canvasWidth;
+  const centerY = (face.centerY - face.height * 0.08) * canvasHeight;
+
+  context.save();
+  context.translate(centerX, centerY);
+  context.rotate(face.rotation);
+  context.scale(1 - Math.abs(face.yaw) * 0.08, 1);
+  context.textAlign = "center";
+  context.textBaseline = "middle";
+  context.lineWidth = Math.max(3, canvasWidth * 0.006);
+  context.strokeStyle = "#35283D";
+  context.fillStyle = "#FF5FA2";
+
+  if (effectId === "heart-crown" || effectId === "love-halo") {
+    context.font = `800 ${Math.round(faceWidth * 0.16)}px Fredoka, Arial`;
+    ["LOVE", "XOXO", "LOVE"].forEach((label, index) => {
+      context.fillStyle = index === 1 ? "#FFD166" : "#FF5FA2";
+      context.fillText(label, (index - 1) * faceWidth * 0.34, -faceWidth * 0.42);
+    });
+    drawHeart(context, -faceWidth * 0.5, -faceWidth * 0.28, faceWidth * 0.13, "#FF5FA2");
+    drawHeart(context, faceWidth * 0.5, -faceWidth * 0.28, faceWidth * 0.13, "#FF5FA2");
+    if (effectId === "love-halo") {
+      drawHeart(context, 0, -faceWidth * 0.58, faceWidth * 0.16, "#FF7BAC");
+      drawHeart(context, -faceWidth * 0.25, -faceWidth * 0.62, faceWidth * 0.1, "#FFD166");
+      drawHeart(context, faceWidth * 0.25, -faceWidth * 0.62, faceWidth * 0.1, "#FFD166");
+    }
+  }
+
+  if (effectId === "flutter-birds") {
+    drawBird(context, -faceWidth * 0.42, -faceWidth * 0.48, faceWidth * 0.24, "#72C7F5", -0.18);
+    drawBird(context, 0, -faceWidth * 0.66, faceWidth * 0.2, "#FFD166", 0.08);
+    drawBird(context, faceWidth * 0.42, -faceWidth * 0.46, faceWidth * 0.23, "#FF5FA2", 0.16);
+  }
+
+  if (effectId === "blush-hearts") {
+    context.font = `800 ${Math.round(faceWidth * 0.12)}px Fredoka, Arial`;
+    context.fillStyle = "#FF7BAC";
+    context.fillText("LOVE", -faceWidth * 0.32, faceWidth * 0.24);
+    context.fillText("LOVE", faceWidth * 0.32, faceWidth * 0.24);
+  }
+
+  if (effectId === "cat-ears" || effectId === "bunny-ears" || effectId === "teddy-ears") {
+    const tall = effectId === "bunny-ears";
+    context.fillStyle = effectId === "teddy-ears" ? "#B98262" : "#FFF8F4";
+    [-1, 1].forEach((side) => {
+      context.beginPath();
+      context.ellipse(
+        side * faceWidth * 0.33,
+        -faceWidth * 0.46,
+        faceWidth * 0.12,
+        tall ? faceWidth * 0.36 : faceWidth * 0.2,
+        side * 0.18,
+        0,
+        Math.PI * 2,
+      );
+      context.fill();
+      context.stroke();
+    });
+  }
+
+  if (effectId === "heart-glasses") {
+    context.strokeStyle = "#FF5FA2";
+    context.lineWidth = Math.max(5, canvasWidth * 0.01);
+    [-1, 1].forEach((side) => {
+      context.beginPath();
+      context.roundRect(
+        side * faceWidth * 0.18 - faceWidth * 0.15,
+        -faceWidth * 0.03,
+        faceWidth * 0.3,
+        faceWidth * 0.18,
+        faceWidth * 0.06,
+      );
+      context.stroke();
+    });
+    context.beginPath();
+    context.moveTo(-faceWidth * 0.03, faceWidth * 0.05);
+    context.lineTo(faceWidth * 0.03, faceWidth * 0.05);
+    context.stroke();
+  }
+
+  context.restore();
+};
+
 const captureFrameWithAr = (
   video: HTMLVideoElement,
-  facingMode: FacingMode,
+  mirrorCamera: boolean,
   arEffectId: string | null,
   cameraFilterId: string,
+  trackedFaces: TrackedFace[],
 ) => {
   const canvas = document.createElement("canvas");
   canvas.width = video.videoWidth;
@@ -150,7 +246,7 @@ const captureFrameWithAr = (
   const cameraFilter = getCameraFilterById(cameraFilterId);
   context.save();
   context.filter = cameraFilter.canvasFilter;
-  if (facingMode === "user") {
+  if (mirrorCamera) {
     context.translate(canvas.width, 0);
     context.scale(-1, 1);
   }
@@ -159,85 +255,16 @@ const captureFrameWithAr = (
   context.restore();
   drawCameraFilterOverlay(context, canvas.width, canvas.height, cameraFilter);
 
-  if (arEffectId) {
-    const cx = canvas.width * 0.5;
-    const cy = canvas.height * 0.39;
-    const faceWidth = canvas.width * 0.3;
-    context.save();
-    context.textAlign = "center";
-    context.textBaseline = "middle";
-    context.lineWidth = Math.max(3, canvas.width * 0.006);
-    context.strokeStyle = "#35283D";
-    context.fillStyle = "#FF5FA2";
-
-    if (arEffectId === "heart-crown" || arEffectId === "love-halo") {
-      context.font = `800 ${Math.round(faceWidth * 0.16)}px Fredoka, Arial`;
-      ["LOVE", "XOXO", "LOVE"].forEach((label, index) => {
-        context.fillStyle = index === 1 ? "#FFD166" : "#FF5FA2";
-        context.fillText(label, cx + (index - 1) * faceWidth * 0.34, cy - faceWidth * 0.42);
-      });
-      drawHeart(context, cx - faceWidth * 0.5, cy - faceWidth * 0.28, faceWidth * 0.13, "#FF5FA2");
-      drawHeart(context, cx + faceWidth * 0.5, cy - faceWidth * 0.28, faceWidth * 0.13, "#FF5FA2");
-      if (arEffectId === "love-halo") {
-        drawHeart(context, cx, cy - faceWidth * 0.58, faceWidth * 0.16, "#FF7BAC");
-        drawHeart(context, cx - faceWidth * 0.25, cy - faceWidth * 0.62, faceWidth * 0.1, "#FFD166");
-        drawHeart(context, cx + faceWidth * 0.25, cy - faceWidth * 0.62, faceWidth * 0.1, "#FFD166");
-      }
-    }
-
-    if (arEffectId === "flutter-birds") {
-      drawBird(context, cx - faceWidth * 0.42, cy - faceWidth * 0.48, faceWidth * 0.24, "#72C7F5", -0.18);
-      drawBird(context, cx, cy - faceWidth * 0.66, faceWidth * 0.2, "#FFD166", 0.08);
-      drawBird(context, cx + faceWidth * 0.42, cy - faceWidth * 0.46, faceWidth * 0.23, "#FF5FA2", 0.16);
-    }
-
-    if (arEffectId === "blush-hearts") {
-      context.font = `800 ${Math.round(faceWidth * 0.12)}px Fredoka, Arial`;
-      context.fillStyle = "#FF7BAC";
-      context.fillText("LOVE", cx - faceWidth * 0.32, cy + faceWidth * 0.24);
-      context.fillText("LOVE", cx + faceWidth * 0.32, cy + faceWidth * 0.24);
-    }
-
-    if (arEffectId === "cat-ears" || arEffectId === "bunny-ears" || arEffectId === "teddy-ears") {
-      const tall = arEffectId === "bunny-ears";
-      context.fillStyle = arEffectId === "teddy-ears" ? "#B98262" : "#FFF8F4";
-      [-1, 1].forEach((side) => {
-        context.beginPath();
-        context.ellipse(
-          cx + side * faceWidth * 0.33,
-          cy - faceWidth * 0.46,
-          faceWidth * 0.12,
-          tall ? faceWidth * 0.36 : faceWidth * 0.2,
-          side * 0.18,
-          0,
-          Math.PI * 2,
-        );
-        context.fill();
-        context.stroke();
-      });
-    }
-
-    if (arEffectId === "heart-glasses") {
-      context.strokeStyle = "#FF5FA2";
-      context.lineWidth = Math.max(5, canvas.width * 0.01);
-      [-1, 1].forEach((side) => {
-        context.beginPath();
-        context.roundRect(cx + side * faceWidth * 0.18 - faceWidth * 0.15, cy - faceWidth * 0.03, faceWidth * 0.3, faceWidth * 0.18, faceWidth * 0.06);
-        context.stroke();
-      });
-      context.beginPath();
-      context.moveTo(cx - faceWidth * 0.03, cy + faceWidth * 0.05);
-      context.lineTo(cx + faceWidth * 0.03, cy + faceWidth * 0.05);
-      context.stroke();
-    }
-
-    context.restore();
+  if (arEffectId && trackedFaces.length) {
+    trackedFaces.slice(0, 2).forEach((face) => {
+      drawTrackedArEffect(context, arEffectId, face, canvas.width, canvas.height);
+    });
   }
 
   return canvas.toDataURL("image/jpeg", 0.92);
 };
 
-const renderLiveArEffect = (effectId: string | null) => {
+const renderArDecoration = (effectId: string | null) => {
   if (!effectId) {
     return null;
   }
@@ -301,19 +328,44 @@ const renderLiveArEffect = (effectId: string | null) => {
   return null;
 };
 
+const renderLiveArEffect = (effectId: string | null, trackedFaces: TrackedFace[]) => {
+  if (!effectId) {
+    return null;
+  }
+
+  return trackedFaces.slice(0, 2).map((face, index) => {
+    const width = clamp(face.width * 1.55, 0.12, 0.82);
+    const height = clamp(face.height * 1.48, 0.18, 0.94);
+    const style = {
+      left: `${clamp(face.centerX + face.yaw * face.width * 0.025) * 100}%`,
+      top: `${clamp(face.centerY - face.height * 0.08) * 100}%`,
+      width: `${width * 100}%`,
+      height: `${height * 100}%`,
+      "--face-roll": `${face.rotation}rad`,
+      "--face-yaw": `${face.yaw * 14}deg`,
+    } as CSSProperties;
+
+    return (
+      <div key={index} className="tracked-face-effect" style={style}>
+        {renderArDecoration(effectId)}
+      </div>
+    );
+  });
+};
+
 export default function PhotoboothApp() {
   const [phase, setPhase] = useState<Phase>("capture");
-  const [activeTool, setActiveTool] = useState<StudioToolId>("camera");
+  const [activeTool, setActiveTool] = useState<StudioToolId>("layout");
   const [inspectorOpen, setInspectorOpen] = useState(true);
   const [session, setSession] = useState<BoothSession>(() => defaultSession());
   const [past, setPast] = useState<BoothSession[]>([]);
   const [future, setFuture] = useState<BoothSession[]>([]);
   const [selectedSlot, setSelectedSlot] = useState(0);
-  const [selectedLayer, setSelectedLayer] = useState<DragTarget>(null);
-  const [textValue, setTextValue] = useState("JepretYuk!");
+  const [layoutChosen, setLayoutChosen] = useState(false);
+  const [frameChosen, setFrameChosen] = useState(false);
   const [timerSeconds, setTimerSeconds] = useState(3);
   const [countdown, setCountdown] = useState<number | null>(null);
-  const [facingMode, setFacingMode] = useState<FacingMode>("user");
+  const [mirrorCamera, setMirrorCamera] = useState(true);
   const [cameraDevices, setCameraDevices] = useState<MediaDeviceInfo[]>([]);
   const [selectedCameraId, setSelectedCameraId] = useState("");
   const [cameraFilterId, setCameraFilterId] = useState("beauty-glow");
@@ -323,6 +375,7 @@ export default function PhotoboothApp() {
   const [draftStatus, setDraftStatus] = useState("Draft saved locally for 24 hours.");
   const [rendererStatus, setRendererStatus] = useState("Checking renderer");
   const [arWorkerState, setArWorkerState] = useState<ArWorkerState>("idle");
+  const [trackedFaces, setTrackedFaces] = useState<TrackedFace[]>([]);
   const [exportSizeId, setExportSizeId] = useState("portrait-4x6");
   const [exportFormat, setExportFormat] = useState<OutputFormat>("image/png");
   const [exportUrl, setExportUrl] = useState<string | null>(null);
@@ -334,10 +387,11 @@ export default function PhotoboothApp() {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const cameraCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
-  const dragRef = useRef<DragTarget>(null);
   const arWorkerRef = useRef<Worker | null>(null);
+  const arFramePendingRef = useRef(false);
+  const trackedFacesRef = useRef<TrackedFace[]>([]);
+  const mirrorCameraRef = useRef(mirrorCamera);
 
   const layout = useMemo(() => getLayoutById(session.layoutId), [session.layoutId]);
   const selectedPhoto = session.slots[selectedSlot];
@@ -345,11 +399,20 @@ export default function PhotoboothApp() {
   const completedSlots = session.slots.filter(Boolean).length;
   const displayedArState = session.arEffectId ? (arWorkerState === "idle" ? "loading" : arWorkerState) : "idle";
   const liveCameraFilter = getCameraFilterById(cameraFilterId);
+  const setupReady = layoutChosen && frameChosen;
 
   const activateTool = useCallback((tool: StudioToolId) => {
+    if (tool === "camera" && !setupReady) {
+      setActiveTool("layout");
+      setPhase("capture");
+      setInspectorOpen(true);
+      setShareStatus("Choose both a layout and a frame before opening the camera.");
+      return;
+    }
+
     setActiveTool(tool);
     setInspectorOpen(true);
-    if (tool === "camera" || tool === "ar") {
+    if (tool === "camera") {
       setPhase("capture");
       return;
     }
@@ -358,13 +421,7 @@ export default function PhotoboothApp() {
       return;
     }
     setPhase("edit");
-  }, []);
-
-  const changePhase = useCallback((nextPhase: Phase) => {
-    setPhase(nextPhase);
-    setInspectorOpen(true);
-    setActiveTool(nextPhase === "capture" ? "camera" : nextPhase === "edit" ? "layout" : "export");
-  }, []);
+  }, [setupReady]);
 
   const commitSession = useCallback((updater: (current: BoothSession) => BoothSession) => {
     setSession((current) => {
@@ -405,6 +462,9 @@ export default function PhotoboothApp() {
   const stopCamera = useCallback(() => {
     streamRef.current?.getTracks().forEach((track) => track.stop());
     streamRef.current = null;
+    arFramePendingRef.current = false;
+    trackedFacesRef.current = [];
+    setTrackedFaces([]);
     setCameraReady(false);
   }, []);
 
@@ -418,6 +478,13 @@ export default function PhotoboothApp() {
   }, []);
 
   const startCamera = useCallback(async () => {
+    if (!setupReady) {
+      setActiveTool("layout");
+      setInspectorOpen(true);
+      setShareStatus("Choose both a layout and a frame before opening the camera.");
+      return;
+    }
+
     setCameraError(null);
     stopCamera();
 
@@ -434,7 +501,7 @@ export default function PhotoboothApp() {
             height: { ideal: 720 },
           }
         : {
-            facingMode: { ideal: facingMode },
+            facingMode: { ideal: "user" },
             width: { ideal: 1280 },
             height: { ideal: 720 },
           };
@@ -454,25 +521,17 @@ export default function PhotoboothApp() {
     } catch {
       setCameraError("Camera permission was denied or no camera was found.");
     }
-  }, [facingMode, refreshCameraDevices, selectedCameraId, stopCamera]);
-
-  const switchCamera = async () => {
-    if (cameraDevices.length > 1) {
-      const currentIndex = cameraDevices.findIndex((device) => device.deviceId === selectedCameraId);
-      const next = cameraDevices[(currentIndex + 1 + cameraDevices.length) % cameraDevices.length];
-      setSelectedCameraId(next.deviceId);
-      return;
-    }
-
-    setSelectedCameraId("");
-    setFacingMode((mode) => (mode === "user" ? "environment" : "user"));
-  };
+  }, [refreshCameraDevices, selectedCameraId, setupReady, stopCamera]);
 
   useEffect(() => {
     if (streamRef.current) {
       void startCamera();
     }
-  }, [facingMode, selectedCameraId, startCamera]);
+  }, [selectedCameraId, startCamera]);
+
+  useEffect(() => {
+    mirrorCameraRef.current = mirrorCamera;
+  }, [mirrorCamera]);
 
   useEffect(() => () => stopCamera(), [stopCamera]);
 
@@ -550,24 +609,115 @@ export default function PhotoboothApp() {
     if (!session.arEffectId) {
       arWorkerRef.current?.terminate();
       arWorkerRef.current = null;
+      arFramePendingRef.current = false;
+      trackedFacesRef.current = [];
       return;
     }
 
     const worker = new Worker(new URL("../../lib/photobooth/face-worker.ts", import.meta.url), { type: "module" });
     arWorkerRef.current = worker;
-    worker.onmessage = (event: MessageEvent<{ type: "ready" | "fallback" }>) => {
-      setArWorkerState(event.data.type === "ready" ? "ready" : "fallback");
+    worker.onmessage = (event: MessageEvent<FaceWorkerResponse>) => {
+      if (event.data.type === "ready") {
+        setArWorkerState("ready");
+        return;
+      }
+      if (event.data.type === "fallback") {
+        arFramePendingRef.current = false;
+        setArWorkerState("fallback");
+        return;
+      }
+
+      arFramePendingRef.current = false;
+      const sourceFaces = event.data.faces.map((face) =>
+        mirrorCameraRef.current ? mirrorTrackedFace(face) : face,
+      );
+      const nextSourceFaces = smoothTrackedFaces(trackedFacesRef.current, sourceFaces);
+      trackedFacesRef.current = nextSourceFaces;
+
+      const video = videoRef.current;
+      if (!video) {
+        setTrackedFaces(nextSourceFaces);
+        return;
+      }
+      const bounds = video.getBoundingClientRect();
+      setTrackedFaces(
+        nextSourceFaces.map((face) =>
+          mapTrackedFaceToCover(
+            face,
+            video.videoWidth,
+            video.videoHeight,
+            bounds.width,
+            bounds.height,
+          ),
+        ),
+      );
     };
-    worker.onerror = () => setArWorkerState("fallback");
+    worker.onerror = () => {
+      arFramePendingRef.current = false;
+      setArWorkerState("fallback");
+    };
     worker.postMessage({ type: "load" });
 
     return () => {
       worker.terminate();
+      arFramePendingRef.current = false;
+      trackedFacesRef.current = [];
       if (arWorkerRef.current === worker) {
         arWorkerRef.current = null;
       }
     };
   }, [session.arEffectId]);
+
+  useEffect(() => {
+    if (!session.arEffectId || !cameraReady || arWorkerState !== "ready") {
+      return;
+    }
+
+    let cancelled = false;
+    let animationFrame = 0;
+    let lastDetectionAt = 0;
+
+    const detectFace = (timestamp: number) => {
+      if (cancelled) {
+        return;
+      }
+
+      const video = videoRef.current;
+      const worker = arWorkerRef.current;
+      if (
+        video &&
+        worker &&
+        video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA &&
+        video.videoWidth > 0 &&
+        timestamp - lastDetectionAt >= 80 &&
+        !arFramePendingRef.current
+      ) {
+        lastDetectionAt = timestamp;
+        arFramePendingRef.current = true;
+        void createImageBitmap(video)
+          .then((bitmap) => {
+            if (cancelled || arWorkerRef.current !== worker) {
+              bitmap.close();
+              arFramePendingRef.current = false;
+              return;
+            }
+            worker.postMessage({ type: "frame", bitmap, timestamp }, [bitmap]);
+          })
+          .catch(() => {
+            arFramePendingRef.current = false;
+          });
+      }
+
+      animationFrame = window.requestAnimationFrame(detectFace);
+    };
+
+    animationFrame = window.requestAnimationFrame(detectFace);
+    return () => {
+      cancelled = true;
+      window.cancelAnimationFrame(animationFrame);
+      arFramePendingRef.current = false;
+    };
+  }, [arWorkerState, cameraReady, session.arEffectId]);
 
   useEffect(() => {
     const canvas = previewCanvasRef.current;
@@ -585,7 +735,7 @@ export default function PhotoboothApp() {
     return () => {
       cancelled = true;
     };
-  }, [session, selectedSlot]);
+  }, [phase, session, selectedSlot]);
 
   useEffect(() => {
     if (!turnstileSiteKey || turnstileWidgetId) {
@@ -654,7 +804,13 @@ export default function PhotoboothApp() {
     }
 
     await runCountdown();
-    const dataUrl = captureFrameWithAr(video, facingMode, session.arEffectId, cameraFilterId);
+    const dataUrl = captureFrameWithAr(
+      video,
+      mirrorCamera,
+      session.arEffectId,
+      cameraFilterId,
+      trackedFacesRef.current,
+    );
     if (!dataUrl) {
       setCameraError("Capture failed.");
       return;
@@ -668,29 +824,10 @@ export default function PhotoboothApp() {
     setSelectedSlot((slot) => Math.min(slot + 1, layout.slots.length - 1));
     if (completedSlots + 1 >= layout.slots.length) {
       setPhase("edit");
-      setActiveTool("filter");
+      setActiveTool("edit");
     } else {
       setPhase("capture");
     }
-  };
-
-  const handleUpload = async (file: File | undefined) => {
-    if (!file || !file.type.startsWith("image/")) {
-      setCameraError("Choose a PNG or JPEG image.");
-      return;
-    }
-
-    const reader = new FileReader();
-    reader.onload = () => {
-      commitSession((current) => {
-        const slots = [...current.slots];
-        slots[selectedSlot] = createPhoto(String(reader.result), current.globalFilterId);
-        return { ...current, slots };
-      });
-      setPhase("edit");
-      setActiveTool("filter");
-    };
-    reader.readAsDataURL(file);
   };
 
   const updateSelectedPhoto = (partial: Partial<SlotPhoto>) => {
@@ -725,48 +862,12 @@ export default function PhotoboothApp() {
   const setLayout = (layoutId: string) => {
     commitSession((current) => withLayoutSlots(current, layoutId));
     setSelectedSlot(0);
+    setLayoutChosen(true);
   };
 
-  const addSticker = (stickerId: string) => {
-    const id = crypto.randomUUID();
-    commitSession((current) => ({
-      ...current,
-      stickers: [
-        ...current.stickers,
-        { id, stickerId, x: 0.5, y: 0.5, size: 0.12, rotation: 0 },
-      ],
-    }));
-    setSelectedLayer({ type: "sticker", id });
-  };
-
-  const addText = () => {
-    const value = textValue.trim();
-    if (!value) {
-      return;
-    }
-
-    const id = crypto.randomUUID();
-    commitSession((current) => ({
-      ...current,
-      texts: [
-        ...current.texts,
-        { id, text: value.slice(0, 32), x: 0.5, y: 0.16, size: 0.052, color: "#FF5FA2", rotation: 0 },
-      ],
-    }));
-    setSelectedLayer({ type: "text", id });
-  };
-
-  const removeSelectedLayer = () => {
-    if (!selectedLayer) {
-      return;
-    }
-
-    commitSession((current) => ({
-      ...current,
-      stickers: selectedLayer.type === "sticker" ? current.stickers.filter((item) => item.id !== selectedLayer.id) : current.stickers,
-      texts: selectedLayer.type === "text" ? current.texts.filter((item) => item.id !== selectedLayer.id) : current.texts,
-    }));
-    setSelectedLayer(null);
+  const setFrame = (themeId: string) => {
+    commitSession((current) => ({ ...current, themeId }));
+    setFrameChosen(true);
   };
 
   const clearSlot = () => {
@@ -787,10 +888,11 @@ export default function PhotoboothApp() {
     setPast([]);
     setFuture([]);
     setSelectedSlot(0);
-    setSelectedLayer(null);
+    setLayoutChosen(false);
+    setFrameChosen(false);
     setExportUrl(null);
     setPhase("capture");
-    setActiveTool("camera");
+    setActiveTool("layout");
     setInspectorOpen(true);
   };
 
@@ -874,45 +976,6 @@ export default function PhotoboothApp() {
     setShareStatus("Public link copied to clipboard.");
   };
 
-  const handlePointerDown = (event: React.PointerEvent<HTMLCanvasElement>) => {
-    const rect = event.currentTarget.getBoundingClientRect();
-    const x = (event.clientX - rect.left) / rect.width;
-    const y = (event.clientY - rect.top) / rect.height;
-    const hit = estimateLayerHit(session, x, y);
-    dragRef.current = hit;
-    setSelectedLayer(hit);
-    if (hit) {
-      event.currentTarget.setPointerCapture(event.pointerId);
-    }
-  };
-
-  const handlePointerMove = (event: React.PointerEvent<HTMLCanvasElement>) => {
-    const target = dragRef.current;
-    if (!target) {
-      return;
-    }
-
-    const rect = event.currentTarget.getBoundingClientRect();
-    const x = clamp((event.clientX - rect.left) / rect.width, 0.03, 0.97);
-    const y = clamp((event.clientY - rect.top) / rect.height, 0.03, 0.97);
-
-    setSession((current) => ({
-      ...current,
-      stickers: target.type === "sticker" ? current.stickers.map((layer) => (layer.id === target.id ? { ...layer, x, y } : layer)) : current.stickers,
-      texts: target.type === "text" ? current.texts.map((layer) => (layer.id === target.id ? { ...layer, x, y } : layer)) : current.texts,
-      updatedAt: Date.now(),
-    }));
-  };
-
-  const handlePointerUp = (event: React.PointerEvent<HTMLCanvasElement>) => {
-    dragRef.current = null;
-    try {
-      event.currentTarget.releasePointerCapture(event.pointerId);
-    } catch {
-      // Pointer capture may already be released by the browser.
-    }
-  };
-
   return (
     <PhotoboothStudioView
       phase={phase}
@@ -922,7 +985,9 @@ export default function PhotoboothApp() {
       layout={layout}
       selectedSlot={selectedSlot}
       selectedPhoto={selectedPhoto}
-      selectedLayer={selectedLayer}
+      layoutChosen={layoutChosen}
+      frameChosen={frameChosen}
+      setupReady={setupReady}
       completedSlots={completedSlots}
       pastCount={past.length}
       futureCount={future.length}
@@ -931,7 +996,7 @@ export default function PhotoboothApp() {
       shareStatus={shareStatus}
       cameraError={cameraError}
       cameraReady={cameraReady}
-      facingMode={facingMode}
+      mirrorCamera={mirrorCamera}
       countdown={countdown}
       cameraDevices={cameraDevices}
       selectedCameraId={selectedCameraId}
@@ -939,7 +1004,7 @@ export default function PhotoboothApp() {
       liveCameraFilter={liveCameraFilter}
       timerSeconds={timerSeconds}
       displayedArState={displayedArState}
-      textValue={textValue}
+      trackedFaceCount={trackedFaces.length}
       exportSizeId={exportSizeId}
       exportFormat={exportFormat}
       exportUrl={exportUrl}
@@ -948,10 +1013,8 @@ export default function PhotoboothApp() {
       videoRef={videoRef}
       cameraCanvasRef={cameraCanvasRef}
       previewCanvasRef={previewCanvasRef}
-      fileInputRef={fileInputRef}
-      renderArEffect={renderLiveArEffect}
+      renderArEffect={(effectId) => renderLiveArEffect(effectId, trackedFaces)}
       commitSession={commitSession}
-      onPhaseChange={changePhase}
       onToolSelect={activateTool}
       onCloseInspector={() => setInspectorOpen(false)}
       onUndo={undo}
@@ -959,27 +1022,22 @@ export default function PhotoboothApp() {
       onReset={() => void resetAll()}
       onStartCamera={() => void startCamera()}
       onCapture={() => void capturePhoto()}
-      onSwitchCamera={() => void switchCamera()}
-      onUpload={handleUpload}
       onClearSlot={clearSlot}
       onCameraDeviceChange={setSelectedCameraId}
+      onMirrorCameraChange={setMirrorCamera}
       onCameraFilterChange={setCameraFilterId}
       onTimerChange={setTimerSeconds}
       onArEffectChange={(effectId) => {
         setArWorkerState(effectId ? "loading" : "idle");
+        trackedFacesRef.current = [];
+        setTrackedFaces([]);
         commitSession((current) => ({ ...current, arEffectId: effectId }));
       }}
       onSlotChange={setSelectedSlot}
       onLayoutChange={setLayout}
+      onFrameChange={setFrame}
       onFilterApply={applyFilterPreset}
       onPhotoUpdate={updateSelectedPhoto}
-      onAddSticker={addSticker}
-      onTextValueChange={setTextValue}
-      onAddText={addText}
-      onRemoveLayer={removeSelectedLayer}
-      onPointerDown={handlePointerDown}
-      onPointerMove={handlePointerMove}
-      onPointerUp={handlePointerUp}
       onExportSizeChange={setExportSizeId}
       onExportFormatChange={setExportFormat}
       onPrepareExport={() => void prepareExport()}

@@ -93,8 +93,13 @@ export const loadDraftSession = async (): Promise<BoothSession | null> => {
   );
 
   return {
-    ...stored,
+    layoutId: stored.layoutId,
+    themeId: stored.themeId,
+    globalFilterId: stored.globalFilterId,
+    usePerSlotFilters: stored.usePerSlotFilters,
     slots,
+    arEffectId: stored.arEffectId ?? null,
+    updatedAt: stored.updatedAt,
   };
 };
 

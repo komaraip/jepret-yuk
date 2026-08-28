@@ -4,7 +4,6 @@ import {
   Camera,
   Check,
   Download,
-  Eraser,
   FlipHorizontal,
   Frame,
   ImagePlus,
@@ -19,59 +18,189 @@ import {
   Share2,
   SlidersHorizontal,
   Sparkles,
-  Sticker,
-  Timer,
   Trash2,
-  Type,
   Undo2,
-  Upload,
   Wand2,
   ZoomIn,
 } from "lucide-react";
 import { clsx } from "clsx";
-import { useMemo, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from "react";
+import {
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import { cameraFilterPresets, getCameraFilterById } from "@/lib/photobooth/camera-filters";
 import { getFilterCategories } from "@/lib/photobooth/canvas";
+import { calculateContainedSize, type DisplaySize } from "@/lib/photobooth/geometry";
 import {
   arEffects,
   filterPresets,
   getFilterById,
   layoutTemplates,
   outputSizes,
-  stickerAssets,
   themePacks,
 } from "@/lib/photobooth/registries";
 import type { BoothSession, LayoutTemplate, OutputFormat, SlotPhoto } from "@/lib/photobooth/types";
-import { InspectorPanel, StudioShell, StudioToolRail, type StudioToolId, type StudioToolItem } from "./StudioChrome";
+import { InspectorPanel, StudioShell, StudioToolbar, type StudioToolId, type StudioToolItem } from "./StudioChrome";
 
 type Phase = "capture" | "edit" | "export";
-type LayerTarget = { type: "sticker" | "text"; id: string } | null;
+
+type ResponsiveBoothCanvasProps = {
+  canvasRef: RefObject<HTMLCanvasElement | null>;
+  layout: LayoutTemplate;
+  containerClassName: string;
+  beforeCanvas?: ReactNode;
+  afterCanvas?: ReactNode;
+  selectedSlot?: number;
+  slots?: Array<SlotPhoto | null>;
+  onSlotSelect?: (slot: number) => void;
+};
+
+function ResponsiveBoothCanvas({
+  canvasRef,
+  layout,
+  containerClassName,
+  beforeCanvas,
+  afterCanvas,
+  selectedSlot,
+  slots,
+  onSlotSelect,
+}: ResponsiveBoothCanvasProps) {
+  const hostRef = useRef<HTMLDivElement>(null);
+  const [displaySize, setDisplaySize] = useState<DisplaySize | null>(null);
+
+  useLayoutEffect(() => {
+    const host = hostRef.current;
+    if (!host) return;
+
+    const measure = () => {
+      const next = calculateContainedSize(host.clientWidth, host.clientHeight, layout.width, layout.height);
+      setDisplaySize((current) => {
+        if (current && Math.abs(current.width - next.width) < 0.5 && Math.abs(current.height - next.height) < 0.5) {
+          return current;
+        }
+        return next;
+      });
+    };
+
+    measure();
+    if (typeof ResizeObserver === "undefined") {
+      window.addEventListener("resize", measure);
+      return () => window.removeEventListener("resize", measure);
+    }
+
+    const observer = new ResizeObserver(measure);
+    observer.observe(host);
+    return () => observer.disconnect();
+  }, [layout.height, layout.width]);
+
+  const selectSlotAtPoint = (event: ReactMouseEvent<HTMLCanvasElement>) => {
+    if (!onSlotSelect) return;
+    const bounds = event.currentTarget.getBoundingClientRect();
+    const pointX = (event.clientX - bounds.left) / bounds.width;
+    const pointY = (event.clientY - bounds.top) / bounds.height;
+
+    for (let index = layout.slots.length - 1; index >= 0; index -= 1) {
+      const frame = layout.slots[index];
+      const isInside = pointX >= frame.x
+        && pointX <= frame.x + frame.width
+        && pointY >= frame.y
+        && pointY <= frame.y + frame.height;
+      if (isInside && slots?.[index]) {
+        onSlotSelect(index);
+        return;
+      }
+    }
+  };
+
+  const selectSlotWithKeyboard = (event: ReactKeyboardEvent<HTMLCanvasElement>) => {
+    if (!onSlotSelect || !slots) return;
+    const availableSlots = slots.flatMap((photo, index) => photo ? [index] : []);
+    if (!availableSlots.length) return;
+
+    const currentIndex = availableSlots.indexOf(selectedSlot ?? -1);
+    let nextIndex = currentIndex;
+    if (event.key === "ArrowRight" || event.key === "ArrowDown") {
+      nextIndex = (nextIndex + 1) % availableSlots.length;
+    } else if (event.key === "ArrowLeft" || event.key === "ArrowUp") {
+      nextIndex = ((nextIndex < 0 ? 0 : nextIndex) - 1 + availableSlots.length) % availableSlots.length;
+    } else if (event.key === "Home") {
+      nextIndex = 0;
+    } else if (event.key === "End") {
+      nextIndex = availableSlots.length - 1;
+    } else {
+      return;
+    }
+
+    event.preventDefault();
+    onSlotSelect(availableSlots[Math.max(0, nextIndex)]);
+  };
+
+  return (
+    <div ref={hostRef} className={containerClassName}>
+      {beforeCanvas}
+      <canvas
+        ref={canvasRef}
+        className={clsx("stage-canvas", !displaySize && "is-measuring", onSlotSelect && "is-slot-selectable")}
+        style={{
+          aspectRatio: `${layout.width} / ${layout.height}`,
+          width: displaySize ? `${displaySize.width}px` : undefined,
+          height: displaySize ? `${displaySize.height}px` : undefined,
+        }}
+        aria-label={onSlotSelect ? `Photobooth preview. Photo ${selectedSlot! + 1} selected. Click a photo or use arrow keys to select another.` : "Photobooth preview"}
+        tabIndex={onSlotSelect ? 0 : undefined}
+        onClick={selectSlotAtPoint}
+        onKeyDown={selectSlotWithKeyboard}
+      />
+      {afterCanvas}
+    </div>
+  );
+}
+
+type StudioChoiceCardProps = {
+  selected: boolean;
+  onClick: () => void;
+  preview: ReactNode;
+  title: string;
+  subtitle: string;
+};
+
+function StudioChoiceCard({ selected, onClick, preview, title, subtitle }: StudioChoiceCardProps) {
+  return (
+    <button
+      type="button"
+      className={clsx("studio-choice-card", selected && "is-selected")}
+      onClick={onClick}
+      aria-pressed={selected}
+    >
+      <span className="studio-choice-preview" aria-hidden="true">{preview}</span>
+      <span className="studio-choice-copy">
+        <strong>{title}</strong>
+        <small>{subtitle}</small>
+      </span>
+      <span className="studio-choice-check" aria-hidden="true">{selected ? <Check size={16} /> : null}</span>
+    </button>
+  );
+}
 
 const tools: StudioToolItem[] = [
+  { id: "layout", label: "Layout & Frame", icon: LayoutGrid },
   { id: "camera", label: "Camera", icon: Camera },
-  { id: "ar", label: "Live AR", icon: Sparkles },
-  { id: "layout", label: "Layouts", icon: LayoutGrid },
-  { id: "filter", label: "Filters", icon: Wand2 },
-  { id: "adjust", label: "Adjust", icon: SlidersHorizontal },
-  { id: "frame", label: "Frames", icon: Frame },
-  { id: "stickers", label: "Stickers", icon: Sticker },
-  { id: "text", label: "Text", icon: Type },
+  { id: "edit", label: "Edit", icon: Wand2 },
   { id: "export", label: "Export", icon: Download },
 ];
 
-const stickerCategories = ["Love", "Cute", "Party", "Film", "Y2K", "Minimal"] as const;
-const textColors = ["#FF5FA2", "#9B7EDE", "#35283D", "#72C7F5", "#FFD166", "#77DDB5"];
 const timers = [0, 3, 5, 10];
 
 const inspectorCopy: Record<StudioToolId, { eyebrow: string; title: string; description: string }> = {
-  camera: { eyebrow: "Capture setup", title: "Camera", description: "Choose your camera, timer, and live color look." },
-  ar: { eyebrow: "Live magic", title: "AR Effects", description: "Add playful animated effects before you take the shot." },
-  layout: { eyebrow: "Composition", title: "Layouts", description: "Pick a strip, portrait, landscape, square, or story layout." },
-  filter: { eyebrow: "Photo mood", title: "Filters", description: "Style every photo together or give each slot its own look." },
-  adjust: { eyebrow: "Fine tune", title: "Photo Adjust", description: "Crop the active photo with zoom and position controls." },
-  frame: { eyebrow: "Candy border", title: "Frames", description: "Wrap your layout in one of twelve cheerful themes." },
-  stickers: { eyebrow: "Decorate", title: "Stickers", description: "Add movable labels, icons, and playful accents." },
-  text: { eyebrow: "Say something", title: "Text", description: "Place custom words on the canvas and choose a color." },
+  camera: { eyebrow: "Capture setup", title: "Camera", description: "Choose your device and timer, then switch between live color and face-tracked AR." },
+  layout: { eyebrow: "Booth setup", title: "Layout & Frame", description: "Choose both before continuing to Camera." },
+  edit: { eyebrow: "Creative edit", title: "Edit Photos", description: "Apply filters, then fine-tune the active photo in one place." },
   export: { eyebrow: "Ready to keep", title: "Export", description: "Render, download, share, or create a temporary link." },
 };
 
@@ -83,7 +212,9 @@ type PhotoboothStudioViewProps = {
   layout: LayoutTemplate;
   selectedSlot: number;
   selectedPhoto: SlotPhoto | null;
-  selectedLayer: LayerTarget;
+  layoutChosen: boolean;
+  frameChosen: boolean;
+  setupReady: boolean;
   completedSlots: number;
   pastCount: number;
   futureCount: number;
@@ -92,7 +223,7 @@ type PhotoboothStudioViewProps = {
   shareStatus: string;
   cameraError: string | null;
   cameraReady: boolean;
-  facingMode: "user" | "environment";
+  mirrorCamera: boolean;
   countdown: number | null;
   cameraDevices: MediaDeviceInfo[];
   selectedCameraId: string;
@@ -100,7 +231,7 @@ type PhotoboothStudioViewProps = {
   liveCameraFilter: ReturnType<typeof getCameraFilterById>;
   timerSeconds: number;
   displayedArState: string;
-  textValue: string;
+  trackedFaceCount: number;
   exportSizeId: string;
   exportFormat: OutputFormat;
   exportUrl: string | null;
@@ -109,10 +240,8 @@ type PhotoboothStudioViewProps = {
   videoRef: RefObject<HTMLVideoElement | null>;
   cameraCanvasRef: RefObject<HTMLCanvasElement | null>;
   previewCanvasRef: RefObject<HTMLCanvasElement | null>;
-  fileInputRef: RefObject<HTMLInputElement | null>;
   renderArEffect: (effectId: string | null) => ReactNode;
   commitSession: (updater: (current: BoothSession) => BoothSession) => void;
-  onPhaseChange: (phase: Phase) => void;
   onToolSelect: (tool: StudioToolId) => void;
   onCloseInspector: () => void;
   onUndo: () => void;
@@ -120,24 +249,17 @@ type PhotoboothStudioViewProps = {
   onReset: () => void;
   onStartCamera: () => void;
   onCapture: () => void;
-  onSwitchCamera: () => void;
-  onUpload: (file: File | undefined) => void;
   onClearSlot: () => void;
   onCameraDeviceChange: (id: string) => void;
+  onMirrorCameraChange: (mirrored: boolean) => void;
   onCameraFilterChange: (id: string) => void;
   onTimerChange: (seconds: number) => void;
   onArEffectChange: (id: string | null) => void;
   onSlotChange: (slot: number) => void;
   onLayoutChange: (id: string) => void;
+  onFrameChange: (id: string) => void;
   onFilterApply: (id: string) => void;
   onPhotoUpdate: (partial: Partial<SlotPhoto>) => void;
-  onAddSticker: (id: string) => void;
-  onTextValueChange: (value: string) => void;
-  onAddText: () => void;
-  onRemoveLayer: () => void;
-  onPointerDown: (event: ReactPointerEvent<HTMLCanvasElement>) => void;
-  onPointerMove: (event: ReactPointerEvent<HTMLCanvasElement>) => void;
-  onPointerUp: (event: ReactPointerEvent<HTMLCanvasElement>) => void;
   onExportSizeChange: (id: string) => void;
   onExportFormatChange: (format: OutputFormat) => void;
   onPrepareExport: () => void;
@@ -155,7 +277,9 @@ export default function PhotoboothStudioView(props: PhotoboothStudioViewProps) {
     layout,
     selectedSlot,
     selectedPhoto,
-    selectedLayer,
+    layoutChosen,
+    frameChosen,
+    setupReady,
     completedSlots,
     pastCount,
     futureCount,
@@ -164,7 +288,7 @@ export default function PhotoboothStudioView(props: PhotoboothStudioViewProps) {
     shareStatus,
     cameraError,
     cameraReady,
-    facingMode,
+    mirrorCamera,
     countdown,
     cameraDevices,
     selectedCameraId,
@@ -172,7 +296,7 @@ export default function PhotoboothStudioView(props: PhotoboothStudioViewProps) {
     liveCameraFilter,
     timerSeconds,
     displayedArState,
-    textValue,
+    trackedFaceCount,
     exportSizeId,
     exportFormat,
     exportUrl,
@@ -181,10 +305,8 @@ export default function PhotoboothStudioView(props: PhotoboothStudioViewProps) {
     videoRef,
     cameraCanvasRef,
     previewCanvasRef,
-    fileInputRef,
     renderArEffect,
     commitSession,
-    onPhaseChange,
     onToolSelect,
     onCloseInspector,
     onUndo,
@@ -192,24 +314,17 @@ export default function PhotoboothStudioView(props: PhotoboothStudioViewProps) {
     onReset,
     onStartCamera,
     onCapture,
-    onSwitchCamera,
-    onUpload,
     onClearSlot,
     onCameraDeviceChange,
+    onMirrorCameraChange,
     onCameraFilterChange,
     onTimerChange,
     onArEffectChange,
     onSlotChange,
     onLayoutChange,
+    onFrameChange,
     onFilterApply,
     onPhotoUpdate,
-    onAddSticker,
-    onTextValueChange,
-    onAddText,
-    onRemoveLayer,
-    onPointerDown,
-    onPointerMove,
-    onPointerUp,
     onExportSizeChange,
     onExportFormatChange,
     onPrepareExport,
@@ -220,13 +335,24 @@ export default function PhotoboothStudioView(props: PhotoboothStudioViewProps) {
 
   const [layoutSearch, setLayoutSearch] = useState("");
   const [filterSearch, setFilterSearch] = useState("");
-  const [stickerSearch, setStickerSearch] = useState("");
+  const [setupStep, setSetupStep] = useState<"layout" | "frame">("layout");
+  const [cameraStep, setCameraStep] = useState<"color" | "ar">("color");
+  const [editStep, setEditStep] = useState<"filter" | "adjust">("filter");
+  const visibleSetupStep = layoutChosen ? setupStep : "layout";
   const [selectedFilterCategory, setSelectedFilterCategory] = useState(filterPresets[0].category);
-  const [selectedStickerCategory, setSelectedStickerCategory] = useState<(typeof stickerCategories)[number]>("Love");
   const filterCategories = useMemo(() => getFilterCategories(), []);
   const copy = inspectorCopy[activeTool];
   const activeFilterId = session.usePerSlotFilters && selectedPhoto?.filterId ? selectedPhoto.filterId : session.globalFilterId;
   const activeFilter = getFilterById(activeFilterId);
+  const availableTools = useMemo(
+    () => tools.map((tool) => (
+      tool.id === "camera"
+        ? { ...tool, disabled: !setupReady, disabledReason: !setupReady ? "Choose a layout and frame first" : undefined }
+        : tool
+    )),
+    [setupReady],
+  );
+  const showCameraStage = phase === "capture" && activeTool !== "layout";
 
   const filteredLayouts = layoutTemplates.filter((item) => {
     const query = layoutSearch.trim().toLowerCase();
@@ -236,11 +362,6 @@ export default function PhotoboothStudioView(props: PhotoboothStudioViewProps) {
     const query = filterSearch.trim().toLowerCase();
     return preset.category === selectedFilterCategory && (!query || `${preset.name} ${preset.description}`.toLowerCase().includes(query));
   });
-  const filteredStickers = stickerAssets.filter((sticker) => {
-    const query = stickerSearch.trim().toLowerCase();
-    return sticker.category === selectedStickerCategory && (!query || `${sticker.name} ${sticker.text}`.toLowerCase().includes(query));
-  });
-
   const renderSearch = (label: string, value: string, onChange: (value: string) => void) => (
     <label className="studio-search">
       <Search size={16} />
@@ -255,13 +376,25 @@ export default function PhotoboothStudioView(props: PhotoboothStudioViewProps) {
           <label className="field-label">
             <span>Camera device</span>
             <select value={selectedCameraId} onChange={(event) => onCameraDeviceChange(event.target.value)}>
-              <option value="">Default / MacBook camera</option>
+              <option value="">Default Camera</option>
               {cameraDevices.map((device, index) => (
                 <option key={device.deviceId || index} value={device.deviceId}>
                   {device.label || `Camera ${index + 1}`}
                 </option>
               ))}
             </select>
+          </label>
+
+          <label className="toggle-row mirror-camera-control">
+            <span>
+              <strong><FlipHorizontal size={16} /> Mirror camera</strong>
+              <small>Preview, AR effects, and captured photo</small>
+            </span>
+            <input
+              type="checkbox"
+              checked={mirrorCamera}
+              onChange={(event) => onMirrorCameraChange(event.target.checked)}
+            />
           </label>
 
           <div className="control-block">
@@ -278,63 +411,63 @@ export default function PhotoboothStudioView(props: PhotoboothStudioViewProps) {
             </div>
           </div>
 
-          <div className="control-block">
-            <div className="control-block-heading">
-              <span>Live color</span>
-              <strong>{cameraFilterPresets.length} looks</strong>
-            </div>
-            <div className="choice-grid two">
-              {cameraFilterPresets.map((filter) => (
-                <button
-                  key={filter.id}
-                  type="button"
-                  className={clsx("camera-look-card", cameraFilterId === filter.id && "is-selected")}
-                  onClick={() => onCameraFilterChange(filter.id)}
-                >
-                  <span className={clsx("camera-look-swatch", `tone-${filter.overlay}`)} style={{ filter: filter.cssFilter }} />
-                  <span>
-                    <strong>{filter.name}</strong>
-                    <small>{filter.category}</small>
-                  </span>
-                  {cameraFilterId === filter.id ? <Check size={16} /> : null}
-                </button>
-              ))}
-            </div>
-          </div>
-        </div>
-      );
-    }
-
-    if (activeTool === "ar") {
-      return (
-        <div className="inspector-stack">
-          <div className="status-card">
-            <span className={clsx("status-light", session.arEffectId && "is-live")} />
-            <div>
-              <strong>{session.arEffectId ? "AR is active" : "AR is off"}</strong>
-              <span>Tracker: {displayedArState}</span>
-            </div>
-          </div>
-          <div className="choice-grid two">
-            <button type="button" onClick={() => onArEffectChange(null)} className={clsx("ar-choice", !session.arEffectId && "is-selected")}>
-              <span className="ar-preview ar-off">OFF</span>
-              <strong>No effect</strong>
+          <div className="setup-step-switch camera-effect-tabs" role="tablist" aria-label="Live camera effects">
+            <button type="button" role="tab" aria-selected={cameraStep === "color"} className={clsx(cameraStep === "color" && "is-selected")} onClick={() => setCameraStep("color")}>
+              <Palette size={16} /> Live Color
             </button>
-            {arEffects.map((effect, index) => (
-              <button
-                key={effect.id}
-                type="button"
-                onClick={() => onArEffectChange(effect.id)}
-                className={clsx("ar-choice", session.arEffectId === effect.id && "is-selected")}
-              >
-                <span className={clsx("ar-preview", `ar-preview-${index % 4}`)}>
-                  <Sparkles size={24} />
-                </span>
-                <strong>{effect.name}</strong>
-                <small>{effect.anchors.join(" + ")}</small>
-              </button>
-            ))}
+            <button type="button" role="tab" aria-selected={cameraStep === "ar"} className={clsx(cameraStep === "ar" && "is-selected")} onClick={() => setCameraStep("ar")}>
+              <Sparkles size={16} /> AR Effects
+            </button>
           </div>
+
+          {cameraStep === "color" ? (
+            <div className="control-block">
+              <div className="control-block-heading">
+                <span>Live color</span>
+                <strong>{cameraFilterPresets.length} looks</strong>
+              </div>
+              <div className="choice-grid two">
+                {cameraFilterPresets.map((filter) => (
+                  <StudioChoiceCard
+                    key={filter.id}
+                    selected={cameraFilterId === filter.id}
+                    onClick={() => onCameraFilterChange(filter.id)}
+                    preview={<span className={clsx("camera-look-swatch", `tone-${filter.overlay}`)} style={{ filter: filter.cssFilter }} />}
+                    title={filter.name}
+                    subtitle={filter.category}
+                  />
+                ))}
+              </div>
+            </div>
+          ) : (
+            <div className="control-block">
+              <div className="control-block-heading">
+                <span>AR effects</span>
+                <strong>{arEffects.length} effects</strong>
+              </div>
+              <div className="choice-grid two">
+                <StudioChoiceCard
+                  selected={!session.arEffectId}
+                  onClick={() => onArEffectChange(null)}
+                  preview={<span className="ar-preview ar-off">OFF</span>}
+                  title="No effect"
+                  subtitle="Face tracking off"
+                />
+                {arEffects.map((effect, index) => (
+                  <StudioChoiceCard
+                    key={effect.id}
+                    selected={session.arEffectId === effect.id}
+                    onClick={() => onArEffectChange(effect.id)}
+                    preview={<span className={clsx("ar-preview", `ar-preview-${index % 4}`)}>
+                      <Sparkles size={24} />
+                    </span>}
+                    title={effect.name}
+                    subtitle={effect.anchors.join(" + ")}
+                  />
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       );
     }
@@ -342,188 +475,156 @@ export default function PhotoboothStudioView(props: PhotoboothStudioViewProps) {
     if (activeTool === "layout") {
       return (
         <div className="inspector-stack">
-          {renderSearch("Search layouts", layoutSearch, setLayoutSearch)}
-          <div className="choice-grid two">
-            {filteredLayouts.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => onLayoutChange(item.id)}
-                className={clsx("layout-choice", session.layoutId === item.id && "is-selected")}
-              >
-                <span className="layout-miniature" style={{ aspectRatio: `${item.width} / ${item.height}` }}>
-                  {item.slots.map((slot, index) => (
-                    <span
-                      key={index}
-                      style={{
-                        left: `${slot.x * 100}%`,
-                        top: `${slot.y * 100}%`,
-                        width: `${slot.width * 100}%`,
-                        height: `${slot.height * 100}%`,
-                      }}
-                    />
-                  ))}
-                </span>
-                <span>
-                  <strong>{item.name}</strong>
-                  <small>{item.group}</small>
-                </span>
-                {session.layoutId === item.id ? <Check size={17} /> : null}
-              </button>
-            ))}
-          </div>
-        </div>
-      );
-    }
-
-    if (activeTool === "filter") {
-      return (
-        <div className="inspector-stack">
-          <label className="toggle-row">
-            <span>
-              <strong>Per-slot filter</strong>
-              <small>Style only photo {selectedSlot + 1}</small>
-            </span>
-            <input
-              type="checkbox"
-              checked={session.usePerSlotFilters}
-              onChange={(event) => commitSession((current) => ({ ...current, usePerSlotFilters: event.target.checked }))}
-            />
-          </label>
-          {renderSearch("Search filters", filterSearch, setFilterSearch)}
-          <div className="chip-row" aria-label="Filter categories">
-            {filterCategories.map((category) => (
-              <button key={category} type="button" onClick={() => setSelectedFilterCategory(category)} className={clsx(selectedFilterCategory === category && "is-selected")}>
-                {category}
-              </button>
-            ))}
-          </div>
-          <div className="choice-grid two">
-            {filteredPhotoPresets.map((preset, index) => {
-              const active = session.usePerSlotFilters && selectedPhoto ? selectedPhoto.filterId === preset.id : session.globalFilterId === preset.id;
-              return (
-                <button key={preset.id} type="button" onClick={() => onFilterApply(preset.id)} className={clsx("filter-choice", active && "is-selected")}>
-                  <span className={clsx("filter-swatch", `filter-swatch-${index % 6}`)} />
-                  <span>
-                    <strong>{preset.name}</strong>
-                    <small>{preset.description}</small>
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        </div>
-      );
-    }
-
-    if (activeTool === "adjust") {
-      return (
-        <div className="inspector-stack">
-          <div className="status-card compact">
-            <Palette size={20} />
-            <div>
-              <strong>{activeFilter.name}</strong>
-              <span>Active on photo {selectedSlot + 1}</span>
-            </div>
-          </div>
-          <div className="slider-card">
-            <label>
-              <span><ZoomIn size={17} /> Zoom <strong>{(selectedPhoto?.zoom ?? 1).toFixed(2)}×</strong></span>
-              <input type="range" min="1" max="2.4" step="0.01" disabled={!selectedPhoto} value={selectedPhoto?.zoom ?? 1} onChange={(event) => onPhotoUpdate({ zoom: Number(event.target.value) })} />
-            </label>
-            <label>
-              <span>Horizontal <strong>{Math.round((selectedPhoto?.offsetX ?? 0) * 100)}</strong></span>
-              <input type="range" min="-1" max="1" step="0.01" disabled={!selectedPhoto} value={selectedPhoto?.offsetX ?? 0} onChange={(event) => onPhotoUpdate({ offsetX: Number(event.target.value) })} />
-            </label>
-            <label>
-              <span>Vertical <strong>{Math.round((selectedPhoto?.offsetY ?? 0) * 100)}</strong></span>
-              <input type="range" min="-1" max="1" step="0.01" disabled={!selectedPhoto} value={selectedPhoto?.offsetY ?? 0} onChange={(event) => onPhotoUpdate({ offsetY: Number(event.target.value) })} />
-            </label>
-          </div>
-          {!selectedPhoto ? <p className="empty-note">Choose or capture a photo before adjusting it.</p> : null}
-        </div>
-      );
-    }
-
-    if (activeTool === "frame") {
-      return (
-        <div className="choice-grid two">
-          {themePacks.map((theme) => (
-            <button
-              key={theme.id}
-              type="button"
-              onClick={() => commitSession((current) => ({ ...current, themeId: theme.id }))}
-              className={clsx("frame-choice", session.themeId === theme.id && "is-selected")}
-            >
-              <span className="frame-swatch" style={{ background: `linear-gradient(135deg, ${theme.accent}, ${theme.secondary})` }}>
-                <span>{theme.caption.slice(0, 2)}</span>
-              </span>
-              <span>
-                <strong>{theme.name}</strong>
-                <small>{theme.pattern}</small>
-              </span>
-              {session.themeId === theme.id ? <Check size={17} /> : null}
+          <div className="setup-step-switch" role="tablist" aria-label="Booth setup steps">
+            <button type="button" role="tab" aria-selected={visibleSetupStep === "layout"} className={clsx(visibleSetupStep === "layout" && "is-selected", layoutChosen && "is-complete")} onClick={() => setSetupStep("layout")}>
+              <span>1</span><LayoutGrid size={16} /> Layout {layoutChosen ? <Check size={15} /> : null}
             </button>
-          ))}
+            <button type="button" role="tab" aria-selected={visibleSetupStep === "frame"} className={clsx(visibleSetupStep === "frame" && "is-selected", frameChosen && "is-complete")} onClick={() => setSetupStep("frame")}>
+              <span>2</span><Frame size={16} /> Frame {frameChosen ? <Check size={15} /> : null}
+            </button>
+          </div>
+
+          <button type="button" className="button-primary full" disabled={!setupReady} onClick={() => onToolSelect("camera")}>
+            <Camera size={18} /> {setupReady ? "Continue to Camera" : "Choose layout and frame"}
+          </button>
+
+          {visibleSetupStep === "layout" ? (
+            <>
+              {renderSearch("Search layouts", layoutSearch, setLayoutSearch)}
+              <div className="setup-section-heading"><LayoutGrid size={17} /><span><strong>Choose layout</strong><small>{layout.name}</small></span></div>
+              <div className="choice-grid two">
+                {filteredLayouts.map((item) => {
+                  const miniatureSize = calculateContainedSize(40, 50, item.width, item.height);
+                  return (
+                    <StudioChoiceCard
+                      key={item.id}
+                      selected={session.layoutId === item.id}
+                      onClick={() => {
+                        onLayoutChange(item.id);
+                        setSetupStep("frame");
+                      }}
+                      preview={(
+                        <span className="layout-miniature" style={{ width: miniatureSize.width, height: miniatureSize.height }}>
+                          {item.slots.map((slot, index) => (
+                            <span
+                              key={index}
+                              style={{
+                                left: `${slot.x * 100}%`,
+                                top: `${slot.y * 100}%`,
+                                width: `${slot.width * 100}%`,
+                                height: `${slot.height * 100}%`,
+                              }}
+                            />
+                          ))}
+                        </span>
+                      )}
+                      title={item.name}
+                      subtitle={item.group}
+                    />
+                  );
+                })}
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="setup-section-heading"><Frame size={17} /><span><strong>Choose frame</strong><small>{themePacks.find((theme) => theme.id === session.themeId)?.name}</small></span></div>
+              <div className="choice-grid two">
+                {themePacks.map((theme) => (
+                  <StudioChoiceCard
+                    key={theme.id}
+                    selected={session.themeId === theme.id}
+                    onClick={() => onFrameChange(theme.id)}
+                    preview={<span className="frame-swatch" style={{ background: `linear-gradient(135deg, ${theme.accent}, ${theme.secondary})` }}>
+                      <span>{theme.caption.slice(0, 2)}</span>
+                    </span>}
+                    title={theme.name}
+                    subtitle={theme.pattern}
+                  />
+                ))}
+              </div>
+            </>
+          )}
         </div>
       );
     }
 
-    if (activeTool === "stickers") {
+    if (activeTool === "edit") {
       return (
         <div className="inspector-stack">
-          {renderSearch("Search stickers", stickerSearch, setStickerSearch)}
-          <div className="chip-row">
-            {stickerCategories.map((category) => (
-              <button key={category} type="button" onClick={() => setSelectedStickerCategory(category)} className={clsx(selectedStickerCategory === category && "is-selected")}>
-                {category}
-              </button>
-            ))}
+          <div className="setup-step-switch" role="tablist" aria-label="Photo editing tools">
+            <button type="button" role="tab" aria-selected={editStep === "filter"} className={clsx(editStep === "filter" && "is-selected")} onClick={() => setEditStep("filter")}>
+              <span>1</span><Wand2 size={16} /> Filter
+            </button>
+            <button type="button" role="tab" aria-selected={editStep === "adjust"} className={clsx(editStep === "adjust" && "is-selected")} onClick={() => setEditStep("adjust")}>
+              <span>2</span><SlidersHorizontal size={16} /> Adjust
+            </button>
           </div>
-          <div className="sticker-grid">
-            {filteredStickers.map((sticker) => (
-              <button key={sticker.id} type="button" onClick={() => onAddSticker(sticker.id)} style={{ "--sticker-color": sticker.color } as CSSProperties}>
-                <span>{sticker.text}</span>
-                <small>{sticker.name}</small>
-              </button>
-            ))}
-          </div>
-        </div>
-      );
-    }
 
-    if (activeTool === "text") {
-      return (
-        <div className="inspector-stack">
-          <label className="field-label">
-            <span>New text layer</span>
-            <input value={textValue} onChange={(event) => onTextValueChange(event.target.value)} maxLength={32} placeholder="Type something cute" />
-          </label>
-          <div className="button-row">
-            <button type="button" className="button-primary" onClick={onAddText}><Type size={17} /> Add text</button>
-            <button type="button" className="button-soft icon-only" onClick={onRemoveLayer} disabled={!selectedLayer} aria-label="Remove selected layer"><Eraser size={18} /></button>
-          </div>
-          <div className="control-block">
-            <div className="control-block-heading"><span>Selected text color</span></div>
-            <div className="color-row">
-              {textColors.map((color) => (
-                <button
-                  key={color}
-                  type="button"
-                  style={{ backgroundColor: color }}
-                  onClick={() => {
-                    if (selectedLayer?.type !== "text") return;
-                    commitSession((current) => ({
-                      ...current,
-                      texts: current.texts.map((layer) => (layer.id === selectedLayer.id ? { ...layer, color } : layer)),
-                    }));
-                  }}
-                  aria-label={`Set text color ${color}`}
+          {editStep === "filter" ? (
+            <>
+              <label className="toggle-row">
+                <span>
+                  <strong>Per-slot filter</strong>
+                  <small>Style only photo {selectedSlot + 1}</small>
+                </span>
+                <input
+                  type="checkbox"
+                  checked={session.usePerSlotFilters}
+                  onChange={(event) => commitSession((current) => ({ ...current, usePerSlotFilters: event.target.checked }))}
                 />
-              ))}
-            </div>
-          </div>
-          <p className="empty-note">Drag a text or sticker directly on the canvas to reposition it.</p>
+              </label>
+              {renderSearch("Search filters", filterSearch, setFilterSearch)}
+              <div className="chip-row" aria-label="Filter categories">
+                {filterCategories.map((category) => (
+                  <button key={category} type="button" onClick={() => setSelectedFilterCategory(category)} className={clsx(selectedFilterCategory === category && "is-selected")}>
+                    {category}
+                  </button>
+                ))}
+              </div>
+              <div className="choice-grid two">
+                {filteredPhotoPresets.map((preset, index) => {
+                  const active = session.usePerSlotFilters && selectedPhoto ? selectedPhoto.filterId === preset.id : session.globalFilterId === preset.id;
+                  return (
+                    <button key={preset.id} type="button" onClick={() => onFilterApply(preset.id)} className={clsx("filter-choice", active && "is-selected")}>
+                      <span className={clsx("filter-swatch", `filter-swatch-${index % 6}`)} />
+                      <span>
+                        <strong>{preset.name}</strong>
+                        <small>{preset.description}</small>
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="status-card compact">
+                <Palette size={20} />
+                <div>
+                  <strong>{activeFilter.name}</strong>
+                  <span>Active on photo {selectedSlot + 1}</span>
+                </div>
+              </div>
+              <div className="slider-card">
+                <label>
+                  <span><ZoomIn size={17} /> Zoom <strong>{(selectedPhoto?.zoom ?? 1) === 1 ? "Fit" : `${(selectedPhoto?.zoom ?? 1).toFixed(2)}x`}</strong></span>
+                  <input type="range" min="1" max="2.4" step="0.01" disabled={!selectedPhoto} value={selectedPhoto?.zoom ?? 1} onChange={(event) => onPhotoUpdate({ zoom: Number(event.target.value) })} />
+                </label>
+                <label>
+                  <span>Horizontal <strong>{Math.round((selectedPhoto?.offsetX ?? 0) * 100)}</strong></span>
+                  <input type="range" min="-1" max="1" step="0.01" disabled={!selectedPhoto} value={selectedPhoto?.offsetX ?? 0} onChange={(event) => onPhotoUpdate({ offsetX: Number(event.target.value) })} />
+                </label>
+                <label>
+                  <span>Vertical <strong>{Math.round((selectedPhoto?.offsetY ?? 0) * 100)}</strong></span>
+                  <input type="range" min="-1" max="1" step="0.01" disabled={!selectedPhoto} value={selectedPhoto?.offsetY ?? 0} onChange={(event) => onPhotoUpdate({ offsetY: Number(event.target.value) })} />
+                </label>
+              </div>
+              <button type="button" className="button-soft full" disabled={!selectedPhoto} onClick={() => onPhotoUpdate({ zoom: 1, offsetX: 0, offsetY: 0 })}>
+                <RefreshCcw size={17} /> Fit whole photo
+              </button>
+              {!selectedPhoto ? <p className="empty-note">Choose or capture a photo before adjusting it.</p> : null}
+            </>
+          )}
         </div>
       );
     }
@@ -564,18 +665,6 @@ export default function PhotoboothStudioView(props: PhotoboothStudioViewProps) {
     );
   };
 
-  const stageCanvas = (
-    <canvas
-      ref={previewCanvasRef}
-      onPointerDown={onPointerDown}
-      onPointerMove={onPointerMove}
-      onPointerUp={onPointerUp}
-      className="stage-canvas"
-      style={{ aspectRatio: `${layout.width} / ${layout.height}` }}
-      aria-label="Photobooth preview"
-    />
-  );
-
   return (
     <StudioShell
       inspectorOpen={inspectorOpen}
@@ -586,13 +675,6 @@ export default function PhotoboothStudioView(props: PhotoboothStudioViewProps) {
             <span className="studio-brand-mark"><Sparkles size={20} /></span>
             <span><strong>JepretYuk!</strong><small>Pastel photo studio</small></span>
           </div>
-          <nav className="phase-switcher" aria-label="Photobooth phase">
-            {(["capture", "edit", "export"] as const).map((item) => (
-              <button key={item} type="button" onClick={() => onPhaseChange(item)} className={clsx(phase === item && "is-active")} aria-current={phase === item ? "step" : undefined}>
-                <span>{item === "capture" ? "1" : item === "edit" ? "2" : "3"}</span>{item}
-              </button>
-            ))}
-          </nav>
           <div className="studio-utilities">
             <span className="studio-status" title={rendererStatus}><span className="status-light is-live" /> <span className="status-copy">Ready</span></span>
             <span className="studio-status draft-status" title={draftStatus}><Check size={15} /> <span className="status-copy">Saved</span></span>
@@ -603,67 +685,115 @@ export default function PhotoboothStudioView(props: PhotoboothStudioViewProps) {
           </div>
         </>
       }
-      tools={<StudioToolRail items={tools} activeTool={activeTool} onSelect={onToolSelect} />}
+      tools={<StudioToolbar items={availableTools} activeTool={activeTool} onSelect={onToolSelect} />}
+      photos={
+        <>
+          <div className="studio-photo-card-heading">
+            <strong>Photos</strong>
+            <span>{completedSlots}/{layout.slots.length}</span>
+          </div>
+          <div className="studio-photo-thumbnails">
+            {session.slots.map((slot, index) => (
+              <button
+                key={`${layout.id}-${index}`}
+                type="button"
+                onClick={() => onSlotChange(index)}
+                className={clsx("slot-thumb", selectedSlot === index && "is-selected", slot && "has-photo")}
+                aria-label={`Select photo slot ${index + 1}`}
+              >
+                {slot ? <span className="slot-photo" style={{ backgroundImage: `url(${slot.dataUrl})` }} /> : <ImagePlus size={17} />}
+                <b>{index + 1}</b>
+              </button>
+            ))}
+          </div>
+          <button
+            type="button"
+            className="photo-retake-button"
+            onClick={onClearSlot}
+            disabled={!selectedPhoto}
+            aria-label={selectedPhoto ? `Delete photo ${selectedSlot + 1} and retake` : "Select a captured photo to delete and retake"}
+            title={selectedPhoto ? `Delete photo ${selectedSlot + 1} and retake` : "Select a captured photo first"}
+          >
+            <Trash2 size={18} />
+          </button>
+        </>
+      }
       stage={
         <div className="stage-shell">
           <div className="stage-topbar">
-            <div><span>{phase === "capture" ? "Live booth" : phase === "edit" ? "Creative canvas" : "Final preview"}</span><strong>{layout.name}</strong></div>
+            <div><span>{activeTool === "layout" ? "Creative canvas" : phase === "capture" ? "Live booth" : phase === "edit" ? "Creative canvas" : "Final preview"}</span><strong>{layout.name}</strong></div>
             <span className="stage-progress"><b>{completedSlots}</b> / {layout.slots.length}</span>
           </div>
 
-          <div className={clsx("stage-surface", phase === "capture" ? "is-camera" : "is-canvas")}>
-            {phase === "capture" ? (
+          <div className={clsx("stage-surface", showCameraStage ? "is-camera" : "is-canvas")}>
+            {showCameraStage ? (
               <>
                 <video
                   ref={videoRef}
                   playsInline
                   muted
-                  className={clsx("stage-video", facingMode === "user" && "is-mirrored")}
+                  className={clsx("stage-video", mirrorCamera && "is-mirrored")}
                   style={{ filter: liveCameraFilter.cssFilter }}
                 />
                 <div aria-hidden="true" className={clsx("camera-filter-overlay", `camera-filter-${liveCameraFilter.overlay}`)} />
-                {session.arEffectId && cameraReady ? <div className="stage-ar-layer">{renderArEffect(session.arEffectId)}</div> : null}
+                {session.arEffectId && cameraReady ? (
+                  <div className="stage-ar-layer">
+                    {renderArEffect(session.arEffectId)}
+                    {trackedFaceCount === 0 ? (
+                      <div className={clsx("face-scan-hint", displayedArState === "fallback" && "is-error")}>
+                        <span className="face-scan-reticle" />
+                        <strong>{displayedArState === "fallback" ? "Face tracker unavailable" : "Scanning your face…"}</strong>
+                        <small>{displayedArState === "fallback" ? "Try reloading with an internet connection." : "Keep your head inside the frame."}</small>
+                      </div>
+                    ) : null}
+                  </div>
+                ) : null}
                 {!cameraReady ? (
                   <div className="camera-empty-state">
                     <span className="camera-empty-icon"><Camera size={38} /></span>
-                    <div><strong>Your camera, your moment.</strong><p>Start the camera when you are ready. Nothing is uploaded.</p></div>
+                    <div>
+                      <strong>Your camera, your moment.</strong>
+                      <p>Start the camera when you are ready. Photos stay on this device.</p>
+                    </div>
                     <button type="button" className="button-primary" onClick={onStartCamera}><Play size={18} /> Start camera</button>
                     {cameraError ? <p className="camera-error">{cameraError}</p> : null}
                   </div>
                 ) : null}
                 {countdown ? <div className="countdown-layer"><span>{countdown}</span><small>Get ready!</small></div> : null}
 
-                <div className="camera-badges">
-                  <span><span className="status-light is-live" /> LIVE</span>
-                  <span>{liveCameraFilter.name}</span>
-                  {session.arEffectId ? <span><Sparkles size={14} /> AR ON</span> : null}
-                </div>
+                {session.arEffectId ? (
+                  <div className="camera-badges">
+                    <span><Sparkles size={14} /> {trackedFaceCount ? `${trackedFaceCount} FACE` : "SCANNING"}</span>
+                  </div>
+                ) : null}
 
                 <div className="camera-actions">
-                  <button type="button" className="stage-action secondary" onClick={onSwitchCamera} aria-label="Switch camera" title="Switch camera"><FlipHorizontal size={20} /></button>
                   <button type="button" className="capture-button" onClick={onCapture} disabled={!cameraReady || Boolean(countdown)} aria-label="Capture photo"><span><Camera size={24} /></span></button>
-                  <button type="button" className="stage-action secondary" onClick={() => fileInputRef.current?.click()} aria-label="Upload photo" title="Upload photo"><Upload size={20} /></button>
-                  <button type="button" className="stage-action warm" onClick={onClearSlot} aria-label="Retake current slot" title="Retake current slot"><Trash2 size={19} /></button>
-                </div>
-                <input ref={fileInputRef} type="file" accept="image/png,image/jpeg" className="sr-only" onChange={(event) => void onUpload(event.target.files?.[0])} />
-
-                <div className="mini-result-card">
-                  <div><span>Live result</span><strong>{completedSlots}/{layout.slots.length}</strong></div>
-                  <div className="mini-result-canvas">{stageCanvas}</div>
                 </div>
               </>
             ) : (
-              <div className="canvas-stage-wrap">
-                <div className="canvas-glow" />
-                {stageCanvas}
-                {phase === "edit" ? <span className="canvas-help">Drag stickers and text directly on the canvas</span> : null}
-              </div>
+              <ResponsiveBoothCanvas
+                canvasRef={previewCanvasRef}
+                layout={layout}
+                containerClassName="canvas-stage-wrap"
+                beforeCanvas={<div className="canvas-glow" />}
+                selectedSlot={selectedSlot}
+                slots={session.slots}
+                onSlotSelect={activeTool === "edit" ? onSlotChange : undefined}
+                afterCanvas={activeTool === "layout"
+                  ? <span className="canvas-help">Layout and frame changes appear here instantly.</span>
+                  : phase === "edit"
+                    ? <span className="canvas-help">Click a photo on the canvas to edit it.</span>
+                    : null}
+              />
             )}
           </div>
 
-          <div className={clsx("stage-toast", cameraError && "is-error")} role="status">
-            <span>{cameraError ? "!" : "✓"}</span>{cameraError ?? shareStatus}
-          </div>
+          {!showCameraStage || cameraError ? (
+            <div className={clsx("stage-toast", cameraError && "is-error")} role="status">
+              <span>{cameraError ? "!" : "✓"}</span>{cameraError ?? shareStatus}
+            </div>
+          ) : null}
           <canvas ref={cameraCanvasRef} className="sr-only" />
           <div aria-live="polite" className="sr-only">{countdown ? `${countdown}` : shareStatus}</div>
         </div>
@@ -672,40 +802,6 @@ export default function PhotoboothStudioView(props: PhotoboothStudioViewProps) {
         <InspectorPanel eyebrow={copy.eyebrow} title={copy.title} description={copy.description} onClose={onCloseInspector}>
           {renderInspectorContent()}
         </InspectorPanel>
-      }
-      dock={
-        <>
-          <div className="dock-summary">
-            <span className="dock-layout-icon"><LayoutGrid size={19} /></span>
-            <span><small>Active layout</small><strong>{layout.name}</strong></span>
-          </div>
-          <div className="slot-filmstrip" aria-label="Photo slots">
-            {session.slots.map((slot, index) => (
-              <button key={`${layout.id}-${index}`} type="button" onClick={() => onSlotChange(index)} className={clsx("slot-thumb", selectedSlot === index && "is-selected", slot && "has-photo")} aria-label={`Select photo slot ${index + 1}`}>
-                {slot ? <span className="slot-photo" style={{ backgroundImage: `url(${slot.dataUrl})` }} /> : <ImagePlus size={18} />}
-                <b>{index + 1}</b>
-              </button>
-            ))}
-          </div>
-          <div className="dock-actions">
-            {phase === "capture" ? (
-              <>
-                <span className="dock-timer"><Timer size={17} /> {timerSeconds}s</span>
-                <button type="button" className="button-primary dock-primary" onClick={onCapture} disabled={!cameraReady || Boolean(countdown)}><Camera size={18} /> Capture</button>
-              </>
-            ) : phase === "edit" ? (
-              <>
-                <button type="button" className="button-soft" onClick={() => onToolSelect("camera")}><Camera size={17} /> Camera</button>
-                <button type="button" className="button-primary dock-primary" onClick={() => onToolSelect("export")}><Download size={18} /> Export</button>
-              </>
-            ) : (
-              <>
-                <button type="button" className="button-soft" onClick={() => onPhaseChange("edit")}><Wand2 size={17} /> Edit</button>
-                <button type="button" className="button-primary dock-primary" onClick={onDownload} disabled={exportBusy}><Download size={18} /> Download</button>
-              </>
-            )}
-          </div>
-        </>
       }
     />
   );

@@ -5,7 +5,6 @@ import {
   filterPresets,
   layoutTemplates,
   outputSizes,
-  stickerAssets,
   themePacks,
 } from "../src/lib/photobooth/registries";
 
@@ -18,7 +17,6 @@ describe("photobooth registries", () => {
     expect(filterPresets).toHaveLength(48);
     expect(layoutTemplates).toHaveLength(16);
     expect(themePacks).toHaveLength(12);
-    expect(stickerAssets.length).toBeGreaterThanOrEqual(60);
     expect(arEffects).toHaveLength(8);
     expect(cameraFilterPresets).toHaveLength(12);
   });
@@ -27,7 +25,6 @@ describe("photobooth registries", () => {
     expectUniqueIds(filterPresets);
     expectUniqueIds(layoutTemplates);
     expectUniqueIds(themePacks);
-    expectUniqueIds(stickerAssets);
     expectUniqueIds(arEffects);
     expectUniqueIds(cameraFilterPresets);
   });
